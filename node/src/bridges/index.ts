@@ -30,7 +30,9 @@
 
 import type { Bridge, Network } from './types'
 import { whatsappLocalBridge, type WhatsAppLocalOptions } from './whatsapp-local'
-import { isWindowsStore, whatsappWindowsBridge } from './whatsapp-windows'
+import { defaultWindowsStoreDir, isWindowsStore, whatsappWindowsBridge } from './whatsapp-windows'
+import { defaultFirefoxWaStore } from '../lib/firefox-idb'
+import { whatsappWebBridge, type WhatsAppWebOptions } from './whatsapp-web'
 import { emailBridge, type EmailOptions } from './email'
 import { AppleMailReader } from './mail/apple-mail'
 import { GmailReader, gmailClient, type GmailOptions } from './mail/gmail'
@@ -50,7 +52,7 @@ export type BridgeOptions = {
   log?: (...a: unknown[]) => void
   // false turns WhatsApp off; `local` are the local bridge's options (a
   // folder there runs the local bridge on any system, for tests).
-  whatsapp?: { mode?: WhatsAppMode; local?: Partial<Omit<WhatsAppLocalOptions, 'home' | 'log'>> } | false
+  whatsapp?: { mode?: WhatsAppMode; local?: Partial<Omit<WhatsAppLocalOptions, 'home' | 'log'>>; web?: Partial<Omit<WhatsAppWebOptions, 'home' | 'log'>> } | false
   // false turns Slack off (hosted nodes); an object overrides its options.
   slack?: Partial<Omit<SlackOptions, 'home' | 'log'>> | false
   // false turns Teams off. It reads nothing until someone switches it on.
@@ -61,7 +63,10 @@ export type BridgeOptions = {
   email?: (Partial<Omit<EmailOptions, 'home' | 'log'>> & { gmail?: Partial<Omit<GmailOptions, 'home' | 'log'>> }) | false
 }
 
-export type WhatsAppMode = 'local'
+// 'local' reads the installed WhatsApp app's store (Mac, or WhatsApp for
+// Windows: activity only). 'web' reads WhatsApp Web's IndexedDB in Firefox,
+// with message text (./whatsapp-web.ts).
+export type WhatsAppMode = 'local' | 'web'
 export type TeamsMode = 'local' | 'graph'
 
 // Which Teams bridge to run here: local where the Teams app is installed.
@@ -83,11 +88,34 @@ function appBlock(network: string, name: string, explicitDir: boolean): { code: 
 }
 
 // Which WhatsApp bridge to run here, or null for none.
+//
+// 'web' (Firefox WhatsApp Web, with text) is chosen when asked for explicitly
+// (mode, WAFFLES_WA_MODE=web, WAFFLES_WA_WEB_DIR or a `web` options block), and
+// on Windows it is preferred automatically when WhatsApp for Windows is not
+// installed but Firefox has a WhatsApp Web store — so a Firefox-only person
+// gets message text instead of nothing.
 export function whatsappMode(wa: Exclude<BridgeOptions['whatsapp'], false | undefined> = {}, env = process.env, platform: string = process.platform): WhatsAppMode | null {
   if (wa.mode) return wa.mode
-  if (env.WAFFLES_WA_MODE === 'local') return 'local'
+  if (env.WAFFLES_WA_MODE === 'web' || env.WAFFLES_WA_MODE === 'local') return env.WAFFLES_WA_MODE
+  if (env.WAFFLES_WA_WEB_DIR || wa.web) return 'web'
   if (wa.local) return 'local'
-  return platform === 'darwin' || platform === 'win32' ? 'local' : null
+  if (platform === 'darwin') return 'local'
+  if (platform === 'win32') {
+    // Prefer the installed app's store; fall back to Firefox WhatsApp Web.
+    const winDir = env.WAFFLES_WA_DIR
+    if ((!winDir || isWindowsStore(winDir))) {
+      const hasWin = !!(winDir ? isWindowsStore(winDir) : false) || hasWindowsWhatsApp(env)
+      if (!hasWin && defaultFirefoxWaStore(env)) return 'web'
+    }
+    return 'local'
+  }
+  // Linux and hosted nodes: WhatsApp Web in Firefox if it is there.
+  return defaultFirefoxWaStore(env) ? 'web' : null
+}
+
+// Is WhatsApp for Windows (the LevelDB store) present on this computer?
+function hasWindowsWhatsApp(env = process.env): boolean {
+  try { return isWindowsStore(defaultWindowsStoreDir(env)) } catch { return false }
 }
 
 export function createBridges(opts?: BridgeOptions): Map<Network, Bridge> {
@@ -98,7 +126,11 @@ export function createBridges(opts?: BridgeOptions): Map<Network, Bridge> {
     // folder of the Mac app's kind is named (tests of the Mac reader, which run anywhere).
     const dir = local?.dataDir ?? process.env.WAFFLES_WA_DIR
     const mode = whatsappMode(opts.whatsapp || {}, process.env, opts.platform ?? process.platform)
-    if (mode === 'local' && (opts.platform ?? process.platform) === 'win32' && (!dir || isWindowsStore(dir))) {
+    const web = (opts.whatsapp || ({} as Exclude<BridgeOptions['whatsapp'], false | undefined>)).web
+    if (mode === 'web') {
+      // Firefox WhatsApp Web, with message text (./whatsapp-web.ts).
+      bridges.set('whatsapp', whatsappWebBridge({ home: opts.home, log: opts.log, dataDir: web?.dataDir ?? process.env.WAFFLES_WA_WEB_DIR, pollMs: web?.pollMs, batch: web?.batch }))
+    } else if (mode === 'local' && (opts.platform ?? process.platform) === 'win32' && (!dir || isWindowsStore(dir))) {
       // Windows: activity only (./whatsapp-windows.ts).
       const { dataDir, pollMs, historyDays, batch } = (local || {}) as { dataDir?: string; pollMs?: number; historyDays?: number; batch?: number }
       bridges.set('whatsapp', whatsappWindowsBridge({ home: opts.home, log: opts.log, dataDir, pollMs, historyDays, batch }))
