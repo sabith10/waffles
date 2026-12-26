@@ -38,6 +38,7 @@ export function personOnly(method: string, p: Record<string, any> = {}): string 
     case 'dismiss': return 'Dismissing a suggestion'
     // Every chat counts there, also those the AI may not see (`waffles wrapped facts` leaves them out).
     case 'wrapped': return 'Opening their year on WhatsApp'
+    case 'ask': return 'Asking in the Ask tab'
     case 'set_tier': return 'Changing a contact\'s tier'
     // Turning someone down (to a level no wider than now) is fine; up is the person's.
     case 'agent_share': return p.level === 'off' || (p.current && SHARE_RANK[p.level] !== undefined && SHARE_RANK[p.level] <= (SHARE_RANK[p.current] ?? 2)) ? null : 'Letting the always-on agent share more with someone'
