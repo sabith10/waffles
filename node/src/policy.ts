@@ -71,6 +71,15 @@ export const TIER_RULES: Record<Tier, { give: string; take: string }> = {
   },
 }
 
+// The same, for people: who each level is for, and what the two AIs share at it.
+// Shown when an invite is made and to the person invited, before they accept.
+export const TIER_PEOPLE: Record<Tier, { name: string; who: string; shares: string }> = {
+  close: { name: 'Close', who: 'co-founder, partner, best friend', shares: 'Your AIs share freely: what you’re working on, when you’re free, files.' },
+  team: { name: 'Team', who: 'people you work or build with', shares: 'Your AIs share work context, files and when you’re free. Nothing personal without asking.' },
+  group: { name: 'Group', who: 'people you know from a group', shares: 'Your AIs share what’s already been said in the group or in public, and when you’re free if asked. They ask first for anything else.' },
+  acquaintance: { name: 'Acquaintance', who: 'people you barely know', shares: 'Your AIs only answer each other, briefly, with public information.' },
+}
+
 // The rules for the tiers present in an answer, as data the model reads beside
 // each contact's or chat's `tier` (waffles_contacts, waffles_inbox), instead of
 // a preamble in the instructions. `share`: what may go to their agent; `fromThem`:

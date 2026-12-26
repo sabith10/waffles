@@ -31,7 +31,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { RpcError, VERSION, type WafflesNode } from './node'
 import { freshSecret, localPanelSecret, sameSecret } from './panel'
-import { apiInfo, homeId, localPort, saveApiPort } from './paths'
+import { THIS, apiInfo, homeId, localPort, saveApiPort } from './paths'
 import { embeddedSidebar } from './sidebar.macro' with { type: 'macro' }
 
 const hdr = (req: Request, name: 'token' | 'turn' | 'panel') => req.headers.get(`x-waffles-${name}`)
@@ -70,13 +70,13 @@ export function sidebarHtml(home: string): string | undefined {
 const PLACEHOLDER = `<!doctype html><meta charset="utf-8"><title>Waffles</title>
 <body style="font:15px/1.5 system-ui;margin:3rem;color:#333">
 <h1 style="font-weight:600">Waffles is running</h1>
-<p>The sidebar isn't built on this Mac yet. Your node is up and holding your messages.</p></body>`
+<p>The sidebar isn't built on ${THIS} yet. Your node is up and holding your messages.</p></body>`
 
 // GET / without the token or a code: no secrets, just where to go.
 const CLOSED = `<!doctype html><meta charset="utf-8"><title>Waffles</title>
 <body style="font:15px/1.5 system-ui;margin:3rem;color:#333">
 <h1 style="font-weight:600">Open Waffles from its app</h1>
-<p>Click the Waffles icon in the menu bar (Windows: the system tray), or run <code>waffles open</code> in Terminal.</p></body>`
+<p>Click the Waffles icon in the menu bar (Mac) or the system tray (Windows and Linux), or run <code>waffles open</code> in Terminal.</p></body>`
 
 export function startApi(o: ApiOpts) {
   const { token } = o
@@ -119,7 +119,7 @@ export function startApi(o: ApiOpts) {
 
       const node = getNode()
       if (!node) return json({ app: 'waffles', home: homeId(o.home), ok: false, error: { code: 'starting', message: 'Waffles is starting.' } }, 503)
-      if (url.pathname === '/health') return json({ app: 'waffles', home: homeId(o.home), ok: true, version: VERSION, pid: process.pid, connected: node.connected, signedIn: !!node.config.user, busy: node.busyWith() })
+      if (url.pathname === '/health') return json({ app: 'waffles', home: homeId(o.home), ok: true, version: VERSION, pid: process.pid, connected: node.connected, signedIn: !!node.config.user, busy: node.busyWith(), underWay: node.underWay() })
 
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/sidebar')) {
         const code = url.searchParams.get('code')

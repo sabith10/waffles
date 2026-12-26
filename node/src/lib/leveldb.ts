@@ -14,7 +14,7 @@
 // table_format.md. Written for Waffles; cross-checked against teamscache
 // (MIT, Stanislav Deviatov) and ccl_chromium_reader (MIT, CCL Forensics).
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { snappyDecompress } from './snappy'
 
@@ -171,6 +171,13 @@ function* blockEntries(b: Uint8Array): Generator<[Uint8Array, Uint8Array]> {
   }
 }
 
+// One entry of a table: its key ends in 8 bytes that say which version it is, and whether it is a deletion.
+function tableRecord(ikey: Uint8Array, value: Uint8Array, file: string): LevelRecord {
+  const lo = u32(ikey, ikey.length - 8), hi = u32(ikey, ikey.length - 4)
+  const live = (lo & 0xff) === 1
+  return { key: ikey.slice(0, ikey.length - 8), value: live ? value.slice() : new Uint8Array(0), seq: hi * 2 ** 24 + Math.floor(lo / 256), live, file }
+}
+
 export function parseTable(data: Uint8Array, file: string, keep?: Keep): ReadResult {
   const records: LevelRecord[] = []
   const damage: Damage[] = []
@@ -196,10 +203,7 @@ export function parseTable(data: Uint8Array, file: string, keep?: Keep): ReadRes
         if (ikey.length < 8) continue
         const key = ikey.subarray(0, ikey.length - 8)
         if (keep && !keep(key)) continue
-        const lo = u32(ikey, ikey.length - 8), hi = u32(ikey, ikey.length - 4)
-        const type = lo & 0xff
-        const seq = hi * 2 ** 24 + Math.floor(lo / 256)
-        records.push({ key: key.slice(), value: type === 1 ? value.slice() : new Uint8Array(0), seq, live: type === 1, file })
+        records.push(tableRecord(ikey, value, file))
       }
     } catch (e) { damage.push({ file, offset: off, reason: (e as Error).message }) }
   }
@@ -266,6 +270,75 @@ export class LevelDbFolder {
   }
 }
 
+// ── Finding a few keys ───────────────────────────────────────────────────
+// Every version of the keys in one range, without reading the folder: each
+// table's index says which blocks can hold them, and only those are read.
+// `where` places a key: before the range (-1), in it (0) or after it (1).
+// Tables never change, so an index is read once; logs are read when they do.
+export type Where = (userKey: Uint8Array) => -1 | 0 | 1
+type TableBlocks = { last: Uint8Array; offset: number; size: number }[]
+
+export class LevelDbSeeker {
+  private tables = new Map<string, TableBlocks>()
+  private logs = new Map<string, { stamp: string; records: LevelRecord[] }>()
+  constructor(readonly dir: string) {}
+
+  // `logKeep` is what a log is remembered for (all that any `where` may ask of it).
+  find(where: Where, logKeep: Keep): LevelRecord[] {
+    const out: LevelRecord[] = []
+    const names = dataFiles(this.dir)
+    for (const n of names) {
+      const path = join(this.dir, n)
+      try {
+        if (n.endsWith('.log')) {
+          const st = statSync(path)
+          const stamp = `${st.size}:${st.mtimeMs}`
+          let log = this.logs.get(n)
+          if (log?.stamp !== stamp) this.logs.set(n, (log = { stamp, records: parseLog(readFileSync(path), n, logKeep).records }))
+          out.push(...log.records.filter((r) => where(r.key) === 0))
+        } else out.push(...this.inTable(path, n, where))
+      } catch {} // compacted away while we looked, or damaged: the others may have it
+    }
+    for (const m of [this.tables, this.logs]) for (const n of m.keys()) if (!names.includes(n)) m.delete(n)
+    return out
+  }
+
+  private inTable(path: string, n: string, where: Where): LevelRecord[] {
+    const fd = openSync(path, 'r')
+    try {
+      const at = (offset: number, size: number) => {
+        const b = new Uint8Array(size)
+        if (readSync(fd, b, 0, size, offset) < size) throw new Error('short read')
+        return b
+      }
+      const block = (offset: number, size: number) => blockAt(at(offset, size + 5), 0, size)
+      let blocks = this.tables.get(n)
+      if (!blocks) {
+        const f = at(fstatSync(fd).size - 48, 48)
+        if (MAGIC.some((m, i) => f[40 + i] !== m)) return []
+        let p = 0
+        ;[, p] = readVarint(f, p) // metaindex offset
+        ;[, p] = readVarint(f, p) // metaindex size
+        const [offset, q] = readVarint(f, p)
+        blocks = []
+        for (const [k, v] of blockEntries(block(offset, readVarint(f, q)[0]))) {
+          const [o, r] = readVarint(v, 0)
+          blocks.push({ last: k.slice(0, k.length - 8), offset: o, size: readVarint(v, r)[0] })
+        }
+        this.tables.set(n, blocks)
+      }
+      const out: LevelRecord[] = []
+      for (let i = 0; i < blocks.length; i++) {
+        // A block's keys come after the last key of the one before it.
+        if (where(blocks[i].last) < 0) continue
+        if (i && where(blocks[i - 1].last) > 0) break
+        for (const [ikey, value] of blockEntries(block(blocks[i].offset, blocks[i].size))) if (where(ikey.subarray(0, ikey.length - 8)) === 0) out.push(tableRecord(ikey, value, n))
+      }
+      return out
+    } finally { closeSync(fd) }
+  }
+}
+
 // ── Following a folder, cheaply ──────────────────────────────────────────
 // The newest version of every key `keep` wants, brought up to date on each
 // call. Only that one version per key is held: older versions are dropped as
@@ -282,6 +355,15 @@ export class LevelDbFollower {
   constructor(readonly dir: string) {}
 
   latest(keep: Keep | undefined, keepId = keep ? 'some' : 'all'): Latest {
+    const files = this.each(keep, keepId)
+    for (;;) { const x = files.next(); if (x.done) return x.value }
+  }
+  // The same with a pause after each file, for a big folder read by something that must keep answering.
+  async latestSlowly(keep: Keep | undefined, keepId: string, pause: () => Promise<void>): Promise<Latest> {
+    const files = this.each(keep, keepId)
+    for (;;) { const x = files.next(); if (x.done) return x.value; await pause() }
+  }
+  private *each(keep: Keep | undefined, keepId: string): Generator<void, Latest> {
     let f = this.by.get(keepId)
     if (!f) this.by.set(keepId, (f = { map: new Map(), done: new Map() }))
     const changed: LevelRecord[] = []
@@ -306,6 +388,7 @@ export class LevelDbFollower {
         changed.push(rec)
       }
       f.done.set(n, stamp)
+      yield
     }
     // Forget stamps of files that are gone (their records stay, see above).
     const now = new Set(dataFiles(this.dir))

@@ -212,10 +212,10 @@ linux_app() {
   chmod +x "$BIN/waffles-app.download" && mv -f "$BIN/waffles-app.download" "$BIN/waffles-app"
   mkdir -p "$APPS" "$ICONS"
   printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="240" viewBox="0 0 240 240"><rect width="240" height="240" rx="53" fill="#731615"/><defs><g id="ff2" fill="#fff"><g transform="matrix(1 0 -0.14 1 0 0)"><g transform="translate(0.000 0.000) scale(1.000000)"><path d="M0 -102 C0 -132 14 -157 42 -157 C71 -157 68 -122 51 -122 C40 -122 44 -137 38 -137 Q38 -137 38 -102 V-100 H0Z M0 -66 h38 V-9 Q38 28 -7 28 C-30 28 -29 0 -16 0 C-6 0 -8 10 -4 10 Q0 10 0 -10Z"/></g><g transform="translate(70.000 0.000) scale(1.000000)"><path d="M0 -102 C0 -132 14 -157 42 -157 C71 -157 68 -122 51 -122 C40 -122 44 -137 38 -137 Q38 -137 38 -102 V-51 H0Z M0 -17 h38 V-9 Q38 28 -7 28 C-30 28 -29 0 -16 0 C-6 0 -8 10 -4 10 Q0 10 0 -10Z"/></g><g fill="#fff"><path d="M66 -96 H-18 Q-31 -96 -31 -83 V-83 Q-31 -70 -18 -70 H66Z"/><path d="M112 -96 H126 Q139 -96 139 -83 V-83 Q139 -70 126 -70 H112Z"/><path d="M-4 -47 H-18 Q-31 -47 -31 -34 V-34 Q-31 -21 -18 -21 H-4Z"/><path d="M42 -47 H126 Q139 -47 139 -34 V-34 Q139 -21 126 -21 H42Z"/></g></g></g></defs><g transform="translate(59.490 184.000) scale(1.000000)"><use xlink:href="#ff2"/></g></svg>' > "$ICONS/waffles.svg"
-  printf '[Desktop Entry]\nType=Application\nName=Waffles (alpha)\nExec=%s\nIcon=waffles\nTerminal=false\nCategories=Network;Chat;\nStartupWMClass=waffles\n' "$BIN/waffles-app" > "$APPS/waffles.desktop"
+  printf '[Desktop Entry]\nType=Application\nName=Waffles\nExec=%s\nIcon=waffles\nTerminal=false\nCategories=Network;Chat;\nStartupWMClass=waffles\n' "$BIN/waffles-app" > "$APPS/waffles.desktop"
   if [ -z "$NO_SERVICE" ]; then
     mkdir -p "$AUTO"
-    printf '[Desktop Entry]\nType=Application\nName=Waffles (alpha)\nExec=%s --background\nIcon=waffles\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n' "$BIN/waffles-app" > "$AUTO/waffles.desktop"
+    printf '[Desktop Entry]\nType=Application\nName=Waffles\nExec=%s --background\nIcon=waffles\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n' "$BIN/waffles-app" > "$AUTO/waffles.desktop"
   fi
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" >/dev/null 2>&1 || true
   if ! python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("WebKit2","4.1")' >/dev/null 2>&1; then
@@ -416,7 +416,7 @@ if [ -f /etc/alpine-release ] || (ldd --version 2>&1 | grep -qi musl); then
   FROM_SOURCE=1
 fi
 
-say "Installing Waffles for Linux (alpha) ($ARCH) in $DIR..."
+say "Installing Waffles for Linux ($ARCH) in $DIR..."
 run mkdir -p "$BIN"
 run chmod 700 "$DIR"
 

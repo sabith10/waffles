@@ -18,6 +18,15 @@ A node needs a Waffles network service to talk to. Point it at one with
 touched. Two `WAFFLES_HOME` folders give you two nodes on one machine.
 The node tests use a stand-in server (`node/test/fake-server.ts`).
 
+Every pull request gets the type check and the tests on Linux, Mac and Windows
+(`.github/workflows/checks.yml`). Please make types, Linux and Mac pass; some
+tests are known to fail on Windows. A first pull request waits for a maintainer
+to let the checks run. To check types yourself, from the top folder:
+
+```sh
+bunx -p typescript@7.0.2 tsc --noEmit -p node
+```
+
 ## Rules of the house
 
 - Two streams, never blurred. Anything an agent sends must say whether it's

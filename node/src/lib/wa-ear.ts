@@ -100,6 +100,13 @@ export function extractText(pt: Buffer): string[] {
   return parts
 }
 
+// The small preview WhatsApp puts inside a photo's own message (content #1, base64), or null.
+export function messageThumb(pt: Buffer): Buffer | null {
+  const w1 = wire2Fields(pt).get(1)
+  const pic = w1 && looksLikeProto(w1) ? wire2Fields(w1).get(1) : undefined
+  return pic && pic.subarray(0, 4).toString('latin1') === '/9j/' ? Buffer.from(pic.toString('latin1'), 'base64') : null
+}
+
 // The message text as one block (body, then caption), or '' when there is none
 // (media/system records: the bridge labels those by kind instead).
 export function messageText(pt: Buffer): string {

@@ -3,11 +3,26 @@
 // WhatsApp bridge on and import the developer's real chats into a test home.
 // Point it at a folder that doesn't exist; tests that want WhatsApp pass a
 // fixture (`dataDir`).
-import { mkdtempSync } from 'node:fs'
+import { afterAll } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// Every temporary folder a test makes goes inside one per run, removed at the
+// end: /tmp is often memory, and leftovers filled it. An afterAll here runs
+// after the last file, failures included; bun test never fires 'exit'.
+// The name is short because socket paths have a length limit.
+const run = mkdtempSync(join(tmpdir(), 'wt-'))
+process.env.TMPDIR = run
+afterAll(() => rmSync(run, { recursive: true, force: true }))
+
 process.env.WAFFLES_WA_DIR ||= join(tmpdir(), 'waffles-test-no-whatsapp')
+// Nor WhatsApp Web in the developer's own Firefox profiles.
+process.env.WAFFLES_FIREFOX_DIR = join(tmpdir(), 'waffles-test-no-firefox')
+delete process.env.WAFFLES_WA_WEB_DIR
+// Nor ZapZap's; and connecting never restarts a real WhatsApp to take its key.
+process.env.WAFFLES_WA_TAKE_KEY = 'off'
+process.env.WAFFLES_ZAPZAP_DIR = join(tmpdir(), 'waffles-test-no-zapzap')
 // The same for Apple Mail: tests that want email pass a fixture (`dataDir`).
 process.env.WAFFLES_MAIL_DIR ||= join(tmpdir(), 'waffles-test-no-mail')
 delete process.env.WAFFLES_EMAIL
@@ -31,6 +46,12 @@ process.env.WAFFLES_TEAMS_DIR ||= join(tmpdir(), 'waffles-test-no-teams')
 
 // Discord: never the Discord app's real cache.
 process.env.WAFFLES_DISCORD_DIR ||= join(tmpdir(), 'waffles-test-no-discord')
+
+// iMessage: never the real Messages database (nor Contacts beside it).
+process.env.WAFFLES_IMESSAGE_DIR ||= join(tmpdir(), 'waffles-test-no-imessage')
+// Telegram: never Telegram. No app id, so nothing can sign in; tests pass a fake (`api`).
+delete process.env.WAFFLES_TELEGRAM_API_ID
+delete process.env.WAFFLES_TELEGRAM_API_HASH
 
 // Gmail: never Google. No OAuth client (so nothing can start a real sign-in),
 // and every endpoint at a closed port. Tests that want Gmail pass a fake.

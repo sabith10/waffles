@@ -1,9 +1,9 @@
 // The Waffles node: one person's messages, on their own Mac.
 //
-// It keeps the chat world in SQLite in the same shapes shared/sim.js uses
+// It keeps the chat world in SQLite in the same shapes shared/shapes.js uses
 // (users, chats with `sees` and `unread`, messages, assists), and emits the
 // same UI events (message, message_update, assist, chat_update, presence…)
-// stamped with a `seq`, so a sidebar folds them in with sim.js's applyEvent.
+// stamped with a `seq`, so a sidebar folds them in with shapes.js's applyEvent.
 //
 // Messages travel as *wire events* (docs/protocol.md):
 //   {v:0, kind:'message'|'reaction'|'read'|'typing'|'sees', chat:{id,kind,members,title?},
@@ -18,25 +18,27 @@
 
 import { normName, overlayView, readOverlay, type ChatLike } from './overlay'
 import { randomUUID } from 'node:crypto'
-import { BRIDGES, HARNESSES } from '../../shared/sim.js'
-import { createRelationships, type RelationshipsOptions } from './relationships'
+import { BRIDGES, HARNESSES } from '../../shared/shapes.js'
 import { redactBatch } from './redact'
-import { otherAppsBlock } from './mac'
 import { nodeChats, ChoiceError } from './chat-choice'
 import { createBridges, NETWORKS, notSetUp, type BridgeBatch, type BridgedMessage, type BridgedPerson, type BridgeOptions, type BridgeStatus } from './bridges'
 import { createConnection, type Frame } from './conn'
 import { loadKeys, open as openEnv, openFile, publicKeys, seal, sealFile, signEvent, verifyEvent, type Envelope } from './crypto'
-import { basename, join as joinPath } from 'node:path'
+import { basename, dirname, join as joinPath, resolve, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { defaultYear, inSeason, story } from './wrapped'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { beginLogin, openInBrowser, type PendingLogin } from './login'
-import { loadConfig, saveConfig, type Config, type User } from './paths'
+import { THIS, loadConfig, saveConfig, type Config, type User } from './paths'
 import { serverApi, type ServerDevice } from './server-api'
-import { openStore, type Device, type Json } from './store'
+import { openStore, type Device, type Json, type Place } from './store'
 import { policyGate } from './policy-gate'
 import { apiInfo } from './paths'
+import { AI_APPS, aiAppsStatus, connectAiApp, type AiApp } from './ai-apps'
+import { defaultHome } from './identity'
 import { createRuntime, AgentError, type Runtime } from './agent/runtime'
 import { isContextSharingMode, JEV_ORIGIN } from './context-sharing/gate'
 import { isCategory } from './context-sharing/types'
@@ -46,7 +48,7 @@ import { SettingsError, changeSettings, readSettings, settingsGuide, type Settin
 import { isIntent, isItemShare, NETWORK_SOURCES, type Intent } from './agent/rules'
 import { isItemKind } from './agent/state'
 import { daysNamed, freeBusyForDays, freeBusyText, loadCalendar } from './agent/calendar'
-import { tierRules, type Tier } from './policy'
+import { TIERS, TIER_PEOPLE, isTier, tierRules, type Tier } from './policy'
 // The rules for the tiers in an answer, beside each `tier` (instead of a preamble in the MCP instructions).
 const withTierRules = (tiers: unknown[]) => { const r = tierRules(tiers); return r ? { tierRules: r } : {} }
 import { CHANNELS_NOTE, compactIdentity, reachSteps } from './reach'
@@ -56,7 +58,8 @@ import { applyChatState, clearsHere, unreadTotals } from './unread'
 // Who is calling (see call()).
 export type CallFrom = { person: boolean; panel?: boolean }
 
-export const VERSION = '0.2.0'
+// The one version number: every build reads it from here. Raise it in each release of the desktop apps.
+export const VERSION = '0.2.6'
 
 // An RPC failure with a code the UI and MCP can show as-is.
 export class RpcError extends Error {
@@ -98,9 +101,6 @@ export type NodeOpts = {
   // How bridges run. `whatsapp: false` turns the WhatsApp bridge off; tests
   // pass a fake sidecar command here.
   bridges?: Omit<BridgeOptions, 'home' | 'log'>
-  // Tier suggestions from the WhatsApp app's own history on this Mac
-  // (relationships/). `whatsappDir: false` turns them off; tests pass a fixture.
-  relationships?: Pick<RelationshipsOptions, 'whatsappDir' | 'now'>
   openUrl?: (url: string) => void // how sign-in links get opened (default: the browser)
   loginPollMs?: number // tests poll faster
   // May `send_file` read a path on this machine? A Mac's node: yes. A node
@@ -113,11 +113,9 @@ export type NodeOpts = {
     now?: () => number
     tickMs?: number
     debounceScale?: number
-    suggestTier?: (userId: string) => Tier | null
     // Which AI CLIs are on this computer (agent/detect.ts). Default: asked of
-    // the CLIs themselves, unless a harness is passed in (tests, hosted nodes).
+    // the CLIs themselves, unless a harness is passed in (tests, embedders).
     detect?: () => Promise<Detection>
-    hosted?: boolean // the server runs this node for someone: no CLI of theirs here
   }
 }
 
@@ -151,9 +149,9 @@ const INBOX_TITLE = 120
 const READ_CHARS = 16_000
 const READ_ONE = 6_000
 const READ_MEMBERS = 12
-const NETWORK_NAME = (n: string) => ({ whatsapp: 'WhatsApp', slack: 'Slack', teams: 'Teams', email: 'Email', discord: 'Discord', imessage: 'iMessage' } as Record<string, string>)[n] || n
+const NETWORK_NAME = (n: string) => ({ whatsapp: 'WhatsApp', slack: 'Slack', teams: 'Teams', email: 'Email', discord: 'Discord', imessage: 'iMessage', telegram: 'Telegram' } as Record<string, string>)[n] || n
 // Where each network's ids start, for counting what is here.
-const NETWORK_PREFIX: Record<string, string> = { whatsapp: 'wa:', slack: 'sl:', teams: 'tm:', email: 'em:', discord: 'dc:' }
+const NETWORK_PREFIX: Record<string, string> = { whatsapp: 'wa:', slack: 'sl:', teams: 'tm:', email: 'em:', discord: 'dc:', imessage: 'im:', telegram: 'tg:' }
 const humanSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`)
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', json: 'application/json', csv: 'text/csv', zip: 'application/zip' }
 const mimeOf = (name: string) => MIME[name.split('.').pop()!.toLowerCase()] || 'application/octet-stream'
@@ -184,6 +182,17 @@ export async function fetchPublic(raw: string): Promise<{ data: Uint8Array; name
   throw new RpcError('bad_request', 'Too many redirects.')
 }
 
+// A picture the person saves from the window, into Downloads, never over a file that is there.
+export function savePicture(name: string, data: string, dir = joinPath(homedir(), 'Downloads')): string {
+  const png = Buffer.from(data, 'base64')
+  if (!/^[a-z0-9-]{1,60}$/.test(name) || png.length > 10_000_000 || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new RpcError('bad_request', 'That is not a picture Waffles made.')
+  mkdirSync(dir, { recursive: true })
+  for (let n = 1; ; n++) {
+    const path = joinPath(dir, `${name}${n > 1 ? `-${n}` : ''}.png`)
+    try { writeFileSync(path, png, { flag: 'wx' }); return path } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || n > 200) throw e }
+  }
+}
+
 export async function startNode(opts: NodeOpts) {
   const home = opts.home
   const log = opts.log || (() => {})
@@ -191,7 +200,7 @@ export async function startNode(opts: NodeOpts) {
   const deviceTtl = opts.deviceTtlMs ?? 5 * 60_000
   const keys = loadKeys(home)
   const store = openStore(home)
-  const bridges = createBridges({ home, log, ...(opts.bridges || {}) })
+  const bridges = createBridges({ home, log, ...(opts.bridges || {}), ...(opts.bridges?.telegram === false ? {} : { telegram: { version: VERSION, ...(opts.bridges?.telegram || {}) } }) })
   const listeners = new Set<(ev: Json) => void>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let cfg: Config = loadConfig(home)
@@ -206,20 +215,6 @@ export async function startNode(opts: NodeOpts) {
   }
   const api = () => serverApi(cfg.server, cfg.deviceToken)
   const policy = policyGate(store, () => needMe()) // relationship tiers and send limits (policy.ts)
-  // What the owner's WhatsApp history suggests for a contact's tier. Advice only: `set_tier` is still the one way a tier changes.
-  // On a Mac only Waffles.app's node reads WhatsApp's files (mac.ts); anywhere else they are "unavailable", and say why.
-  // Read and matched here; scored by the server from counts and times only (relationships/wire.ts).
-  const readBlock = opts.relationships?.whatsappDir ? null : otherAppsBlock()
-  const relationships = createRelationships({
-    // Email evidence only while the person has email switched on here.
-    mailDir: () => { const b = bridges.get('email') as (ReturnType<typeof bridges.get> & { mailDir?: string }) | undefined; return b?.current?.().status === 'linked' && b.mailDir ? b.mailDir : false },
-    ...(readBlock ? { whatsappDir: false as const, unavailable: readBlock.message } : {}),
-    ...(opts.relationships || {}),
-    links: { get: (id) => store.get(`wa_person:${id}`) || undefined, set: (id, key) => store.set(`wa_person:${id}`, key || '') },
-    suggest: (req) => api().suggestRelationships(req),
-  })
-  const asContact = (u: { id: string; name?: string | null; handle?: string | null; email?: string | null; bridge?: string | null }) =>
-    ({ id: u.id, name: u.name, handle: u.handle, email: u.email, bridge: u.bridge })
   const later = (fn: () => void, ms: number) => {
     const t = setTimeout(() => { timers.delete(t); if (!stopped) fn() }, ms)
     timers.add(t)
@@ -242,7 +237,7 @@ export async function startNode(opts: NodeOpts) {
   }
 
   // ── People ────────────────────────────────────────────────────────────
-  // A user in sim.js's shape: {id, name, handle, color, agent, harness, status, bridge}.
+  // A user in shapes.js's shape: {id, name, handle, color, agent, harness, status, bridge}.
   function toUser(u: User, prev?: Json): Json {
     const mine = u.id === me()
     return {
@@ -291,8 +286,6 @@ export async function startNode(opts: NodeOpts) {
       if (Array.isArray((c as Json).identities)) store.set(`ids:${c.user.id}`, JSON.stringify((c as Json).identities))
     }
     contactsAt = Date.now()
-    // Scores for the agent's tier check (suggestTier below), at most hourly per contact; best effort.
-    relationships.refresh(list.map((c) => c?.user?.id && store.user(c.user.id)).filter((u): u is NonNullable<typeof u> => !!u && !u.bridge).map(asContact)).catch(() => {})
     return list
   }
   // For the tools: the contacts we have now, refreshed in the background when
@@ -481,7 +474,7 @@ export async function startNode(opts: NodeOpts) {
   }
 
   // ── Messages ──────────────────────────────────────────────────────────
-  // A wire 'message' event as a sim.js message.
+  // A wire 'message' event as a shapes.js message.
   const toMessage = (ev: WireEvent, chat: Json): Json => ({
     id: ev.id,
     chatId: chat.id,
@@ -530,7 +523,7 @@ export async function startNode(opts: NodeOpts) {
         // Agent-stream messages are for agents: no unread, no reordering for people.
         if (m.author === 'agent') { saveChat(chat, 0, false); emit({ type: 'message', chatId: chat.id, message: m }); return true }
         if (ev.from !== myId) chat.unread = { ...chat.unread, [myId]: (chat.unread?.[myId] || 0) + 1 }
-        // sim.js's applyEvent bumps unread itself on 'message', so no chat_update here.
+        // shapes.js's applyEvent bumps unread itself on 'message', so no chat_update here.
         saveChat(chat, ev.ts, false)
         emit({ type: 'message', chatId: chat.id, message: m })
         return true
@@ -700,16 +693,6 @@ export async function startNode(opts: NodeOpts) {
       case 'group':
         serial(async () => syncGroup(f.group))
         break
-      case 'rpc': {
-        // Only the in-process cloud runtime opts in. Desktop clients ignore all relay calls.
-        if (opts.agentRuntime?.hosted !== true || f.via?.gate !== 1) return
-        const person = f.via.person === true
-        void call(f.method, f.params || {}, { person, panel: person }).then(
-          result => conn.send({ t: 'rpc_result', id: f.id, result }),
-          (e: Error) => conn.send({ t: 'rpc_result', id: f.id, error: e.message, code: (e as RpcError).code }),
-        )
-        break
-      }
       case 'error':
         log('server error:', f.code, f.message || '', f.to || '')
         break
@@ -772,7 +755,7 @@ export async function startNode(opts: NodeOpts) {
   // code (WAF-XXXX-XXXX). This Mac sees it arrive, from a number WhatsApp
   // itself knows, and tells the server: "this code came from this number".
   // Only messages carrying a code-shaped string are looked at, and only the
-  // code, the number and the chat go to the server; it keeps nothing for a
+  // code and the number go to the server; it keeps nothing for a
   // code it didn't issue to this person. Then the WhatsApp person is linked
   // to the Waffles contact, so the agent knows they're the same.
   const WA_CODE = /\bWAF-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}\b/i
@@ -796,12 +779,10 @@ export async function startNode(opts: NodeOpts) {
       void attest(code, phone, m, 0)
     }
   }
-  // The owner's name for that WhatsApp chat (their phone's contact name), for their own tools.
-  const chatTitle = (chat: string, m: BridgedMessage) => store.chat(chat)?.title || (m.chat.kind === 'dm' ? m.chat.title : m.sender?.name) || undefined
   async function attestHidden(code: string, m: BridgedMessage) {
     try {
       const chat = m.chat.kind === 'dm' ? m.chat.id : m.from
-      const r = await api().attestWhatsApp({ code, hidden: true, chat, title: chatTitle(chat, m) })
+      const r = await api().attestWhatsApp({ code, hidden: true })
       store.set(`wa_code:${code}`, 'hidden')
       store.set(`wa_chat:${r.user.id}`, chat)
       store.set(`wa_person:${r.user.id}`, String(m.from || chat).replace(/^wa:/, ''))
@@ -815,10 +796,10 @@ export async function startNode(opts: NodeOpts) {
   }
   async function attest(code: string, phone: string, m: BridgedMessage, tries: number): Promise<void> {
     try {
-      const r = await api().attestWhatsApp({ code, phone, chat: m.chat.kind === 'dm' ? m.chat.id : m.from, title: chatTitle(m.chat.kind === 'dm' ? m.chat.id : m.from, m) })
+      const r = await api().attestWhatsApp({ code, phone })
       store.set(`wa_code:${code}`, 'done')
-      // This Waffles contact is this WhatsApp person (relationships/, and the contacts tool).
-      relationships.link(r.user.id, `${phone}@s.whatsapp.net`)
+      // This Waffles contact is this WhatsApp person (the contacts tool, and the agent).
+      store.set(`wa_person:${r.user.id}`, `${phone}@s.whatsapp.net`)
       store.set(`wa_chat:${r.user.id}`, m.chat.kind === 'dm' ? m.chat.id : m.from)
       upsertUser(r.user)
       await refreshContacts().catch(() => {})
@@ -864,7 +845,7 @@ export async function startNode(opts: NodeOpts) {
       // One bad message must not hold up everything behind it: take the rest one at a time.
       log(`${b.network}: a batch of ${count} failed (${(e as Error).message}); taking it piece by piece`)
       const each = (part: Partial<BridgeBatch>) => {
-        try { announce(store.tx(() => ingest({ network: b.network, messages: [], history: b.history, ownsUnread: b.ownsUnread, ...part }, myId))) } catch (err) { log(`${b.network}: skipped one item: ${(err as Error).message}`) }
+        try { announce(store.tx(() => ingest({ network: b.network, messages: [], history: b.history, ownsUnread: b.ownsUnread, filled: b.filled, ...part }, myId))) } catch (err) { log(`${b.network}: skipped one item: ${(err as Error).message}`) }
       }
       for (const m of b.messages) each({ messages: [m] })
       for (const m of b.updates || []) each({ updates: [m] })
@@ -874,15 +855,20 @@ export async function startNode(opts: NodeOpts) {
     return true
   }
 
+  const lateHistory = new Map<string, number>() // network → when old messages last turned up after the import
   function ingest(b: BridgeBatch, myId: string): Json[] {
     const outs: Json[] = []
     // A lot of history at once: no event per message, one "reload" at the end.
-    const quiet = !!b.history && b.messages.length + (b.updates?.length || 0) > 20
+    // It can arrive among new messages too (a phone sending its old ones after
+    // signing in again): the new ones still get their own events.
+    const old = b.messages.filter((m) => m.history ?? b.history).length + (b.history ? b.updates?.length || 0 : 0)
+    const bulk = old > 20
+    const quiet = bulk && !!b.history
     const note = (ev: Json) => { outs.push(record(ev)) }
     const users = new Map<string, Json | undefined>()
-    const chats = new Map<string, { chat: Json; lastTs: number; dirty: boolean; settle: boolean }>()
+    const chats = new Map<string, { chat: Json; lastTs: number; dirty: boolean; settle: boolean; live?: boolean }>()
 
-    const person = (p: BridgedPerson) => {
+    const person = (p: BridgedPerson, hush: boolean) => {
       const prev = users.has(p.id) ? users.get(p.id) : store.user(p.id)
       const name = p.name || prev?.name || p.handle || 'Someone'
       const handle = p.handle || prev?.handle || ''
@@ -892,7 +878,7 @@ export async function startNode(opts: NodeOpts) {
       if (prev && prev.name === next.name && prev.handle === next.handle && prev.bridge === b.network) { users.set(p.id, prev); return }
       users.set(p.id, next)
       store.putUser(next)
-      if (!quiet) note({ type: 'user', user: next })
+      if (!hush) note({ type: 'user', user: next })
     }
     const chatOf = (id: string) => {
       let e = chats.get(id)
@@ -906,8 +892,9 @@ export async function startNode(opts: NodeOpts) {
 
     // One message in. `history`: not a new arrival (never unread, never a nudge).
     const take = (m: BridgedMessage, history: boolean) => {
+      const hush = bulk && history
       const people = [...m.chat.members, ...(m.sender ? [m.sender] : [])]
-      for (const p of people) person(p)
+      for (const p of people) person(p, hush)
       const ids = [...new Set(people.map((p) => p.id))]
       let e = chatOf(m.chat.id)
       if (!e) {
@@ -924,7 +911,7 @@ export async function startNode(opts: NodeOpts) {
           sees: { [myId]: true },
         }
         chats.set(chat.id, (e = { chat, lastTs: m.ts, dirty: true, settle: false }))
-        if (!quiet) note({ type: 'chat_update', chatId: chat.id, chat })
+        if (!hush) note({ type: 'chat_update', chatId: chat.id, chat })
       } else {
         const chat = e.chat
         const title = m.chat.title && m.chat.title !== chat.title && !(genericTitle(m.chat.title) && !genericTitle(chat.title)) ? m.chat.title : chat.title
@@ -932,7 +919,7 @@ export async function startNode(opts: NodeOpts) {
         if (title !== chat.title || newcomers.length) {
           e.chat = { ...chat, title, members: [...chat.members, ...newcomers] }
           e.dirty = true
-          if (!quiet) note({ type: 'chat_update', chatId: chat.id, chat: e.chat })
+          if (!hush) note({ type: 'chat_update', chatId: chat.id, chat: e.chat })
         }
       }
       // Seen it? One message can sit in many chats under one id on its own
@@ -941,7 +928,15 @@ export async function startNode(opts: NodeOpts) {
       let id = m.id
       const there = store.chatOfMessage(id)
       if (there !== undefined) {
-        if (there === e.chat.id) return
+        if (there === e.chat.id) {
+          // Its words weren't readable the first time (WhatsApp writes some messages twice): put them in.
+          const had = m.text && m.text !== '[Message]' ? store.message(id) : undefined
+          if (had?.text !== '[Message]' || had.deleted) return
+          const next: Json = { ...had, text: m.text }
+          store.putMessage(next)
+          if (!hush) note({ type: 'message_update', chatId: e.chat.id, message: next })
+          return
+        }
         id = `${m.id}~${e.chat.id}`
         if (store.hasMessage(id)) return
       }
@@ -969,7 +964,9 @@ export async function startNode(opts: NodeOpts) {
         // chat_update at the end carries the real count.
         else e.settle = true
       }
-      if (!quiet) note({ type: 'message', chatId: e.chat.id, message: msg })
+      if (hush) return
+      e.live = true
+      note({ type: 'message', chatId: e.chat.id, message: msg })
     }
 
     for (const m of b.messages) take(m, !!(m.history ?? b.history))
@@ -980,7 +977,7 @@ export async function startNode(opts: NodeOpts) {
       const had = store.message(m.id)
       if (!had) { take(m, true); continue }
       if (had.via !== b.network || had.deleted || had.text === (m.text || '')) continue
-      const next: Json = { ...had, text: m.text || '', edited: true }
+      const next: Json = { ...had, text: m.text || '', ...(b.filled ? {} : { edited: true }) }
       store.putMessage(next)
       if (!quiet) note({ type: 'message_update', chatId: next.chatId, message: next })
     }
@@ -1006,17 +1003,35 @@ export async function startNode(opts: NodeOpts) {
     }
     for (const e of chats.values()) {
       if (e.dirty) store.putChat(e.chat, e.lastTs)
-      if (e.settle && !quiet) note({ type: 'chat_update', chatId: e.chat.id, chat: e.chat })
+      if (e.settle && (!bulk || e.live)) note({ type: 'chat_update', chatId: e.chat.id, chat: e.chat })
     }
-    if (quiet) note({ type: 'resync', reason: 'history', network: b.network })
+    if (bulk) note({ type: 'resync', reason: 'history', network: b.network })
+    if (bulk && !b.history) lateHistory.set(b.network, Date.now())
     return outs
   }
 
+  // A message copied from another app with a picture in it, on a bridge that can open those.
+  const hasPhoto = (m: Json) => !m.deleted && /^\[Photo\]/.test(m.text || '') && !!bridges.get(m.via)?.photo
+  // That picture, straight from the app's own files: no copy is saved here.
+  async function bridgedPhoto(m: Json): Promise<Json> {
+    const where = NETWORK_NAME(m.via)
+    // A second copy of one message (a broadcast) has its chat added to the id (`take`, above).
+    const id = String(m.id).replace(`~${m.chatId}`, '')
+    const got = await bridges.get(m.via)!.photo!({ id, chatId: m.chatId, ts: m.ts })
+    if (!got) throw new RpcError('no_photo', `That photo isn't on this computer. Open it in ${where} once, then try again.`)
+    return {
+      name: `${where} photo ${new Date(m.ts).toISOString().slice(0, 10)}.${got.mime.split('/')[1].replace('jpeg', 'jpg')}`,
+      mime: got.mime, size: got.data.length, from: store.user(m.from)?.name || m.from,
+      ...(got.preview ? { preview: true, note: `Only a small preview is on this computer; opening the photo in ${where} brings the full one.` } : {}),
+      data: Buffer.from(got.data).toString('base64'),
+    }
+  }
+
   // Chats from other apps are read-only copies: Waffles never sends into
-  // WhatsApp, Slack, Teams, Discord or email. The person replies in that app.
+  // WhatsApp, Slack, Teams, Discord, iMessage, Telegram or email. The person replies in that app.
   function readOnly(chat: Json) {
     const name = NETWORK_NAME(chat.transport)
-    return new RpcError(`${chat.transport === 'whatsapp' ? 'wa' : chat.transport}_read_only`, `This chat is a copy from ${name}: Waffles only reads it. Reply in ${chat.transport === 'email' ? 'your mail app' : `${name} itself`}.`)
+    return new RpcError(`${chat.transport === 'whatsapp' ? 'wa' : chat.transport}_read_only`, `This chat is a copy from ${name}: Waffles only reads it. Reply in ${chat.transport === 'email' ? 'your mail app' : chat.transport === 'imessage' ? 'the Messages app' : `${name} itself`}.`)
   }
 
   for (const [network, b] of bridges) {
@@ -1071,6 +1086,16 @@ export async function startNode(opts: NodeOpts) {
   // and the node notices and connects. One link at a time.
   let pending: PendingLogin | null = null
   let starting: Promise<PendingLogin> | null = null
+  // What an update would cut short: a source being connected (WhatsApp is restarted for it), or a
+  // sign-in the person has open in their browser. The Windows app waits for it to be over (and
+  // knows by itself about Waffles' own sign-in when its window opened the page).
+  let connecting = 0
+  let mailSignIn = 0 // when a mail account's sign-in page was given out; 0 once it is done
+  const underWay = (): 'connecting' | 'signing in' | null =>
+    connecting ? 'connecting'
+      : Date.now() - mailSignIn < 10 * 60_000 || [...bridges.values()].some((b) => b.current?.()?.status === 'linking') ? 'signing in'
+      : pending && pending.expiresAt > Date.now() && Date.now() - Number(store.get('signin_opened_at') || 0) < 10 * 60_000 ? 'signing in'
+      : null
 
   async function signInLink(): Promise<PendingLogin> {
     if (pending && pending.expiresAt > Date.now() + 30_000) return pending
@@ -1105,7 +1130,7 @@ export async function startNode(opts: NodeOpts) {
   async function notSignedIn(): Promise<never> {
     const p = await signInLink().catch(() => null)
     if (!p) throw new RpcError('not_signed_in', "Not signed in to Waffles yet, and the Waffles server can't be reached right now. Check your internet connection.")
-    throw new RpcError('not_signed_in', `Not signed in yet — open ${p.verifyUrl} to link this Mac to Waffles.`, { url: p.verifyUrl, userCode: p.userCode })
+    throw new RpcError('not_signed_in', `Not signed in yet — open ${p.verifyUrl} to link ${THIS} to Waffles.`, { url: p.verifyUrl, userCode: p.userCode })
   }
 
   function reload() {
@@ -1128,11 +1153,35 @@ export async function startNode(opts: NodeOpts) {
     return Number.isFinite(t) ? t : 0
   }
 
+  // The same as a place in a chat, for the agent's tools: null when not given, and an error
+  // when it is neither a message nor a time (ignoring it answered with the newest messages instead).
+  function placeAt(v: unknown, name: string): Place | null {
+    if (v === undefined || v === null || v === '') return null
+    const m = store.placeOf(String(v))
+    if (m) return m
+    const ts = beforeTs(v)
+    if (!ts) throw new RpcError('bad_request', `\`${name}\` is neither a message id nor a date this understands. Use a date like 2026-03-01.`)
+    return { ts, row: 0 }
+  }
+  // How much of a chat is here and since when (and, for a period, how much in it), so a page isn't taken for all of it.
+  function historyOf(chatId: string, since = 0): Json {
+    const s = store.span(chatId)
+    return s.messages ? { history: { messages: s.messages, first: day(s.first), last: day(s.last), ...(since ? { since: store.span(chatId, since).messages } : {}) } } : {}
+  }
+  const day = (ts: number) => new Date(ts).toISOString().slice(0, 10)
+  // What to know before judging a source by what is here: its history is still coming in.
+  function comingIn(network: string, s: Json): string | null {
+    const name = s.name || NETWORK_NAME(network)
+    if (s.importing) return `${name} history is still being brought in (${s.importing.done} of ${s.importing.total}, newest chats first); older chats and messages may be missing until it finishes.`
+    if (Date.now() - (lateHistory.get(network) || 0) < 2 * 60_000) return `${name} is still fetching older messages; some may be missing until it finishes.`
+    return null
+  }
+
   let runtime: Runtime // made below, once `methods` exists (it sends through them)
 
   // ── RPC methods ───────────────────────────────────────────────────────
   const methods: Record<string, (p: Json) => unknown> = {
-    // Everything the sidebar needs to draw itself (sim.js snapshot shape).
+    // Everything the sidebar needs to draw itself (shapes.js snapshot shape).
     // `lite` is for accounts with hundreds of chats: every chat is listed,
     // but only the most recent ones come with their messages (the rest with
     // just the last one, for the preview), big bridged groups with a few of
@@ -1184,11 +1233,11 @@ export async function startNode(opts: NodeOpts) {
       needMe()
       const chat = resolveChat(p.chat)
       const limit = Math.max(1, Math.min(Number(p.limit) || 100, 200))
-      const before = beforeTs(p.before)
+      const before = store.placeOf(String(p.before ?? '')) ?? beforeTs(p.before)
       const list = before ? store.messagesBefore(chat.id, before, limit) : store.messages(chat.id, limit)
       const users: Json = {}
       for (const id of new Set(list.map((m) => m.from))) { const u = store.user(id); if (u) users[id] = u }
-      return { chat: chat.id, messages: list, users, more: list.length >= limit && store.messagesBefore(chat.id, list[0].ts, 1).length > 0 }
+      return { chat: chat.id, messages: list, users, more: list.length >= limit && store.messagesBefore(chat.id, store.placeOf(list[0].id)!, 1).length > 0 }
     },
 
     // UI events after `since`. `reset` means "too far behind, reload state".
@@ -1211,7 +1260,7 @@ export async function startNode(opts: NodeOpts) {
       const limit = Math.max(1, Math.min(Number(p.limit) || 30, 100))
       const query = String(p.query ?? '').trim().toLowerCase()
       const network = String(p.network ?? '').trim().toLowerCase()
-      const since = beforeTs(p.since)
+      const since = placeAt(p.since, 'since')?.ts ?? 0
       const unreadOnly = p.unread_only === true || p.unreadOnly === true
       const withArchived = p.archived === true || !!query
       const [curTs, curId] = String(p.cursor ?? '').split('|')
@@ -1253,7 +1302,7 @@ export async function startNode(opts: NodeOpts) {
           ...(c.archived ? { archived: true } : {}),
           sees,
           ...(sees
-            ? { last: last ? { from: last.from === myId ? 'you' : store.user(last.from)?.name || last.from, text: last.deleted ? '(deleted)' : clip(last.text || last.attachment?.title || ''), ts: last.ts } : lastTs ? { ts: lastTs } : null,
+            ? { ...historyOf(c.id, since), last: last ? { from: last.from === myId ? 'you' : store.user(last.from)?.name || last.from, text: last.deleted ? '(deleted)' : clip(last.text || last.attachment?.title || ''), ts: last.ts } : lastTs ? { ts: lastTs } : null,
                 ...(pending.length ? { pending } : {}),
                 ...(lastAgent ? { fromTheirAgents: { count: fromAgents.length, last: { from: `${store.user(lastAgent.from)?.name || lastAgent.from}'s agent`, text: clip(lastAgent.text || lastAgent.attachment?.title || '', 300), ts: lastAgent.ts, msgId: lastAgent.id } } } : {}) }
             : { note: "You can't see this chat. Its owner hasn't switched it on." }),
@@ -1264,7 +1313,8 @@ export async function startNode(opts: NodeOpts) {
       const notices: string[] = []
       for (const [n, s] of Object.entries(bridgesState()) as [string, Json][]) {
         if (s.status !== 'linked') continue
-        if (s.importing) notices.push(`${s.name || n} history is still being brought in (${s.importing.done} of ${s.importing.total}, newest chats first); older chats and messages may be missing until it finishes.`)
+        const late = comingIn(n, s)
+        if (late) notices.push(late)
         if (s.stalled?.message) notices.push(s.stalled.message)
         else if (s.error?.message) notices.push(s.error.message)
       }
@@ -1292,10 +1342,14 @@ export async function startNode(opts: NodeOpts) {
       const chat = resolveChat(p.chat)
       if (!chat.sees?.[myId]) throw new RpcError('sees_off', `You can't see "${chat.title}". Its owner can switch it on in the Waffles panel.`)
       const limit = Math.max(1, Math.min(Number(p.limit) || 30, 200))
-      const before = beforeTs(p.before)
-      let msgs = before ? store.messagesBefore(chat.id, before, limit) : store.messages(chat.id, limit)
+      const before = placeAt(p.before, 'before')
+      const after = placeAt(p.after, 'after')
+      const isBefore = (m: Json, at: Place) => { const x = store.placeOf(m.id)!; return x.ts < at.ts || (x.ts === at.ts && x.row < at.row) }
+      // From `after` on, oldest first, up to `before`; without it, the newest (or those just before `before`).
+      const all = after ? store.messagesAfter(chat.id, after, limit).filter((m) => !before || isBefore(m, before)) : before ? store.messagesBefore(chat.id, before, limit) : store.messages(chat.id, limit)
+      let msgs = all
       const newest = msgs[msgs.length - 1]
-      if (newest && !before) {
+      if (newest && !before && !after) {
         const busy = store.assistsFor(newest.id).some((a) => ACTIVE.includes(a.state))
         if (!busy) {
           const a = putAssist({ id: `a_${randomUUID()}`, chatId: chat.id, msgId: newest.id, owner: myId, agents: [{ owner: myId, harness: harnessOf(p) }], state: 'reading', line: 'Reading', log: [], startedAt: Date.now() })
@@ -1305,17 +1359,20 @@ export async function startNode(opts: NodeOpts) {
           }, readingMs)
         }
       }
-      // Keep the newest messages that fit; the rest are a page away.
+      // Keep the messages that fit, from the end asked for; the rest are a page away.
       let room = READ_CHARS
-      let from = msgs.length
-      while (from > 0) {
-        const cost = Math.min(String(msgs[from - 1].text || '').length, READ_ONE) + 160
-        if (room - cost < 0 && from < msgs.length) break
+      let fit = 0
+      while (fit < all.length) {
+        const cost = Math.min(String(all[after ? fit : all.length - 1 - fit].text || '').length, READ_ONE) + 160
+        if (room - cost < 0 && fit > 0) break
         room -= cost
-        from--
+        fit++
       }
-      msgs = msgs.slice(from)
-      const older = msgs.length ? from > 0 || store.messagesBefore(chat.id, msgs[0].ts, 1).length > 0 : false
+      msgs = after ? all.slice(0, fit) : all.slice(all.length - fit)
+      const older = !after && msgs.length ? store.messagesBefore(chat.id, store.placeOf(msgs[0].id)!, 1).length > 0 : false
+      const next = after && msgs.length ? store.messagesAfter(chat.id, store.placeOf(msgs.at(-1)!.id)!, 1)[0] : undefined
+      const newer = !!next && (!before || isBefore(next, before))
+      const late = chat.transport === 'waffles' ? null : comingIn(chat.transport, (bridgesState() as Json)[chat.transport] || {})
       const name = (id: string) => store.user(id)?.name || id
       // A big group: who spoke in these messages, then a few others, and how many there are.
       const count = chat.members.length
@@ -1336,6 +1393,7 @@ export async function startNode(opts: NodeOpts) {
             time: new Date(m.ts).toISOString(),
             // The thumbnail is for eyes in the chat UI; an agent gets that one exists.
             ...(m.attachment ? { attachment: (({ thumb, ...a }) => (thumb ? { ...a, hasThumb: true } : a))(m.attachment) } : {}),
+            ...(hasPhoto(m) ? { photo: true } : {}),
             ...(m.replyTo ? { replyTo: m.replyTo } : {}),
             ...(Object.keys(m.reactions || {}).length ? { reactions: m.reactions } : {}),
             ...(m.assistedBy ? { assistedBy: m.assistedBy } : {}),
@@ -1347,7 +1405,10 @@ export async function startNode(opts: NodeOpts) {
             ...(m.approved ? { approved: true } : {}),
           }
         }),
-        ...(older ? { more: true, before: msgs[0].id, note: `Older messages exist: call again with before: "${msgs[0].id}".` } : {}),
+        ...historyOf(chat.id),
+        ...(older ? { more: true, before: msgs[0].id, note: `Older messages exist: call again with before: "${msgs[0].id}", or with after: a date to start there. These alone don't show what the chat was like before ${day(msgs[0].ts)}.` } : {}),
+        ...(newer ? { more: true, after: msgs.at(-1)!.id, note: `Newer messages${before ? ' in this period' : ''} exist: call again with after: "${msgs.at(-1)!.id}"${before ? ' and the same before' : ''}.` } : {}),
+        ...(late ? { notices: [late] } : {}),
       }
     },
 
@@ -1433,13 +1494,16 @@ export async function startNode(opts: NodeOpts) {
       return { ok: true, message: store.message(ev.id) }
     },
 
-    // Fetch a file someone sent: download, check, decrypt. On your own computer
+    // Fetch a file someone sent, or the picture in a chat copied from another
+    // app (bridgedPhoto). A file: download, check, decrypt. On your own computer
     // it's saved under ~/.waffles/files and the path comes back; the bytes come
     // back too (base64) when small enough or when asked (inline).
     async fetch_file(p) {
       needMe()
       const msgId = String(p.msgId ?? p.id ?? '')
       const m = store.message(msgId)
+      if (m && p.agent === true && !store.chat(m.chatId)?.sees?.[needMe()]) throw new RpcError('sees_off', "You can't see the chat that message is in. Its owner can switch it on in the Waffles panel.")
+      if (m && hasPhoto(m)) return await bridgedPhoto(m)
       if (!m?.attachment?.file) throw new RpcError('not_found', 'No file in that message.')
       const ref = store.get(`file:${msgId}`)
       if (!ref) throw new RpcError('not_found', "This node doesn't have the key for that file (it was sent before this device joined).")
@@ -1685,22 +1749,7 @@ export async function startNode(opts: NodeOpts) {
       const r = await api().setTier(userId, String(p.tier))
       policy.setTier(userId, r.tier)
       // The owner chose: the always-on agent stops second-guessing it with history-based suggestions.
-      store.set(`tier_confirmed:${userId}`, '1')
       return { user: userId, tier: r.tier }
-    },
-
-    // What the owner's WhatsApp history (and email, when it's on) suggests for this contact's tier, with
-    // reasons to show beside the picker. Never changes anything: accepting it
-    // is a `set_tier` call the person makes. `whatsapp` (a WhatsApp person's
-    // key, or null to clear) says which WhatsApp person this contact is.
-    async tier_suggestion(p) {
-      needMe()
-      const userId = String(p.user ?? p.userId ?? '')
-      const u = store.user(userId)
-      if (!u || userId === me()) throw new RpcError('bad_request', 'Which contact? Pass `user`.')
-      if (p.whatsapp !== undefined) { relationships.link(userId, p.whatsapp ? String(p.whatsapp) : null) }
-      const r = await relationships.forContact(asContact(u))
-      return { user: userId, tier: u.bridge ? null : policy.tierOf(userId), ...r }
     },
 
     // An invite link. `for: 'group'` makes one link for a group chat that many
@@ -1711,13 +1760,17 @@ export async function startNode(opts: NodeOpts) {
       const kind = p?.for ?? p?.kind
       const label = p?.name ?? p?.label
       const max = p?.max_uses ?? p?.maxUses
-      return api().invite({
+      // How they know each other is the person's to say: never assumed.
+      if (kind !== 'group' && !isTier(p?.tier)) throw new RpcError('choose_level', `Ask the user how they know this person, then pass it as \`tier\`: ${TIERS.map((t) => `${t} (${TIER_PEOPLE[t].who})`).join(', ')}.`)
+      const made = await api().invite({
         ...(kind === 'group' || kind === 'person' ? { kind } : {}),
         ...(typeof p?.tier === 'string' ? { tier: p.tier } : {}),
         ...(typeof label === 'string' && label ? { label } : {}),
         ...(p?.days ? { days: Number(p.days) } : {}),
         ...(max ? { maxUses: Number(max) } : {}),
       })
+      const t: Tier = isTier(made.tier) ? made.tier : isTier(p?.tier) ? p.tier : 'group'
+      return { ...made, relationship: `${TIER_PEOPLE[t].name} (${TIER_PEOPLE[t].who}), on both sides. ${TIER_PEOPLE[t].shares}` }
     },
 
     async bridge(p) {
@@ -1748,8 +1801,12 @@ export async function startNode(opts: NodeOpts) {
           const teamsOpts = p.device || p.channels !== undefined ? { ...(p.device ? { device: true } : {}), ...(p.channels !== undefined ? { channels: !!p.channels } : {}) } : undefined
           // Email: `accounts` picks which of the owner's mail accounts to read.
           const emailOpts = Array.isArray(p.accounts) ? { accounts: p.accounts.map(String) } : undefined
-          const r = await b.link(slackOpts || emailOpts || teamsOpts)
-          return { network, ...r }
+          // WhatsApp: `capture` is a file `waffles whatsapp unlock` wrote in the node's own folder (the key that reads message text).
+          const waOpts = network === 'whatsapp' && typeof p.capture === 'string' && resolve(p.capture).startsWith(resolve(home) + sep) ? { capture: p.capture } : undefined
+          // Telegram: `password` is the account's two-step password, asked for after the code is scanned. To the bridge only.
+          const telegramOpts = network === 'telegram' && p.password !== undefined ? { password: String(p.password) } : undefined
+          connecting++
+          try { return { network, ...(await b.link(slackOpts || emailOpts || teamsOpts || waOpts || telegramOpts)) } } finally { connecting-- }
         }
         // Email accounts that sign in (Gmail): the page for the person's
         // browser comes back; the node does not open it (the sidebar or the CLI
@@ -1758,7 +1815,8 @@ export async function startNode(opts: NodeOpts) {
           const eb = b as typeof b & { connect?: (provider: string, o?: { hint?: string }) => Promise<{ url: string; done: Promise<{ address: string }> }> }
           if (!eb.connect) throw new RpcError('not_supported', `${NETWORK_NAME(network)} has no accounts to sign in to.`)
           const { url, done } = await eb.connect(String(p.provider || 'gmail'), p.hint ? { hint: String(p.hint) } : {})
-          done.catch(() => {})
+          mailSignIn = Date.now()
+          done.catch(() => {}).finally(() => { mailSignIn = 0 })
           return { network, provider: String(p.provider || 'gmail'), url }
         }
         if (op === 'disconnect') {
@@ -1873,6 +1931,22 @@ export async function startNode(opts: NodeOpts) {
       return { items, unseen: runtime.state.digest().length }
     },
 
+    // The year as a story (wrapped.ts), and saving one of its pictures. The Mac app saves
+    // with its own dialog: this process writing to Downloads would make macOS ask.
+    async wrapped(p) {
+      needMe()
+      // Fixed, never from the page. (The Mac app opens it itself.)
+      if (p.op === 'send') { openInBrowser('whatsapp://send'); return { ok: true } }
+      if (p.op === 'save') return { path: savePicture(String(p.name || ''), String(p.data || '')) }
+      const year = defaultYear()
+      // The banner over the chat list: in season, with messages to count, until the person hides it.
+      if (p.op === 'hide') { store.set(`wrapped_hidden:${year}`, '1'); return { ok: true } }
+      if (p.op === 'offer') return { year, show: inSeason() && !store.get(`wrapped_hidden:${year}`) && !(await bridges.get('whatsapp')?.status())?.importing && store.countsFor('wa:').messages > 0 }
+      const im = (await bridges.get('whatsapp')?.status())?.importing
+      if (im) throw new RpcError('importing', `${im.total ? `${Math.floor((im.done / im.total) * 100)}% so far. ` : ''}Try again in a few minutes, so nothing is left out.`)
+      try { return await story(home) } catch (e) { throw new RpcError('no_year', (e as Error).message) }
+    },
+
     // The owner's picture: what they care about now, and who may hear of each thing.
     picture(p) {
       needMe()
@@ -1921,10 +1995,22 @@ export async function startNode(opts: NodeOpts) {
       try { return runtime.setShare(u.id, p.level) } catch (e) { if (e instanceof AgentError) throw new RpcError(e.code, e.message); throw e }
     },
 
+    // The AI apps on this computer that can use Waffles, and adding it to one (ai-apps.ts): the
+    // Windows app's setup. Only the installed Waffles does this: the entry names its own file.
+    async ai_apps(p) {
+      if (process.platform !== 'win32' || !/[\\/]wafflesd?\.exe$/i.test(process.execPath) || resolve(home) !== resolve(defaultHome())) throw new RpcError('not_supported', 'Only the installed Waffles for Windows does this.')
+      const o = { home: homedir(), exe: joinPath(dirname(process.execPath), 'waffles.exe'), env: process.env }
+      const op = String(p.op || 'status')
+      if (op === 'status') return { apps: aiAppsStatus(o) }
+      const app = String(p.app || '') as AiApp
+      if (op !== 'connect' || !AI_APPS.includes(app)) throw new RpcError('bad_request', `op: status, or connect with app: ${AI_APPS.join(', ')}`)
+      try { return await connectAiApp(app, o) } catch (e) { throw new RpcError('ai_app_failed', (e as Error).message) }
+    },
+
     // waffles_settings (agent/settings.ts): the person's settings, for their
     // own AI to explain and, when they ask, change. Widening changes need
     // confirm: true; nothing changes without it.
-    // The strip the Mac app draws beside WhatsApp, Slack and Discord (overlay.ts):
+    // The overlay the Mac app draws on WhatsApp, Slack, Discord and Teams (overlay.ts):
     // which of our chats is open there, and its agent activity. Read-only.
     overlay(p) {
       const myId = needMe()
@@ -1988,7 +2074,6 @@ export async function startNode(opts: NodeOpts) {
   const settingsCtx: SettingsCtx = {
     get runtime() { return runtime },
     whatsapp: () => { const w = bridgesState().whatsapp; return w && w.status && w.status !== 'unlinked' ? { linked: true } : null },
-    hosted: !!opts.agentRuntime?.hosted,
     home,
   }
 
@@ -2059,7 +2144,8 @@ export async function startNode(opts: NodeOpts) {
     // Only what a model calls counts (a panel also calls some tools without its key: contacts, invite, files,
     // and a host calls waffles_inbox to open the panel).
     if (!from.person && (SESSION_METHODS.has(name) || (p.agent === true && (name === 'send' || name === 'send_file')))) lastSession = Date.now()
-    return await fn(p)
+    // A file or a photo opens for an agent only in a chat it can see.
+    return await fn(name === 'fetch_file' && !from.person ? { ...p, agent: true } : p)
   }
   let lastSession = 0
   const SESSION_METHODS = new Set(['read', 'agent_send', 'propose', 'free_busy', 'person'])
@@ -2080,13 +2166,6 @@ export async function startNode(opts: NodeOpts) {
     home, store, log,
     me,
     tierOf: policy.tierOf,
-    suggestTier: opts.agentRuntime?.suggestTier ?? ((userId) => {
-      const u = store.user(userId)
-      if (!u || u.bridge) return null
-      // The last score the server gave (refreshed with the contacts); none yet means none.
-      const r = relationships.cached(u.id)
-      return r?.suggestion && r.suggestion.level !== 'low' ? r.suggestion.tier : null
-    }),
     dmWith: (userId) => resolveChatFresh(userId, true),
     agentSend: async (chat, text, o) => ((await methods.send({ chat: chat.id, text, to: 'agent', agent: true, intent: o.intent, ...(o.replyTo ? { replyTo: o.replyTo } : {}), harness: agent() })) as Json).message,
     propose: (chat, p) => methods.propose({ chat: chat.id, ...p, harness: agent() }) as Json,
@@ -2099,8 +2178,7 @@ export async function startNode(opts: NodeOpts) {
   }, {
     harness: opts.agentRuntime?.harness ?? ((name) => (name === 'claude' ? claudeHarness() : name === 'codex' ? codexHarness({ features: () => runtime.lastDetection()?.clis.find((c) => c.name === 'codex')?.features || [] }) : null)),
     // Which CLI is signed in, and how (subscription or API key): asked of the CLIs' own status commands.
-    detect: opts.agentRuntime?.detect ?? (opts.agentRuntime?.harness || opts.agentRuntime?.hosted ? undefined : () => detectHarnesses()),
-    ...(opts.agentRuntime?.hosted ? { unavailable: 'This Waffles runs on our server (there is no desktop app on this account), and the always-on agent runs on Claude Code or Codex on your own computer. Install the Waffles desktop app to use it.' } : {}),
+    detect: opts.agentRuntime?.detect ?? (opts.agentRuntime?.harness ? undefined : () => detectHarnesses()),
     now: opts.agentRuntime?.now,
     tickMs: opts.agentRuntime?.tickMs,
     debounceScale: opts.agentRuntime?.debounceScale,
@@ -2124,6 +2202,7 @@ export async function startNode(opts: NodeOpts) {
   return {
     call,
     busyWith,
+    underWay,
     methods: Object.keys(methods),
     store,
     keys,

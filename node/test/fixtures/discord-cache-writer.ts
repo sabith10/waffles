@@ -25,9 +25,12 @@ export type CacheSpec = { url: string; body: unknown; date?: number; gzip?: bool
 
 // One cache file. `name` is the file's hash-like name (any 16 hex digits).
 export function cacheFile(dataDir: string, name: string, spec: CacheSpec) {
-  const dir = join(dataDir, 'Cache', 'Cache_Data')
+  return entryFile(join(dataDir, 'Cache', 'Cache_Data'), name, `1/0/_dk_https://discord.com https://discord.com ${spec.url}`, spec)
+}
+// The same file anywhere, under any key (CacheStorage uses the plain address).
+export function entryFile(dir: string, name: string, cacheKey: string, spec: Omit<CacheSpec, 'url'>) {
   mkdirSync(dir, { recursive: true })
-  const key = Buffer.from(`1/0/_dk_https://discord.com https://discord.com ${spec.url}`)
+  const key = Buffer.from(cacheKey)
   const head = Buffer.alloc(24)
   HEAD.copy(head, 0)
   head.writeUInt32LE(5, 8)
@@ -39,7 +42,7 @@ export function cacheFile(dataDir: string, name: string, spec: CacheSpec) {
   return file
 }
 
-function streams(spec: CacheSpec) {
+function streams(spec: Omit<CacheSpec, 'url'>) {
   const json = spec.raw ?? Buffer.from(JSON.stringify(spec.body))
   const zip = spec.gzip !== false && !spec.raw
   const body = zip ? gzipSync(json) : json

@@ -80,6 +80,7 @@ export function demoChatsBackend({ user, linked }) {
   const now = Date.now()
   const nets = { whatsapp: { ...source('whatsapp', WA, user, now), kind: 'personal' }, slack: { ...source('slack', SLACK, user, now), kind: 'professional' } }
   const off = { whatsapp: new Set(), slack: new Set() }
+  const changed = {} // id → when it was last switched by hand
   const isLinked = { whatsapp: linked, slack: true }
   const recent = (c) => !!c.mineAt && Date.now() - c.mineAt < 30 * DAY
   const summary = (n) => { const s = nets[n]; return { source: s.kind, connected: s.chats.length - off[n].size, total: s.chats.length, dms: s.chats.filter((c) => c.kind === 'dm').length, groups: s.chats.filter((c) => c.kind === 'group').length } }
@@ -108,7 +109,8 @@ export function demoChatsBackend({ user, linked }) {
       if (!s) throw Object.assign(new Error('Not in this demo.'), { code: 'not_set_up' })
       const q = String(p.query || '').toLowerCase()
       const rows = s.chats.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!p.kind || c.kind === p.kind))
-      return { network: n, ...summary(n), chats: rows.map((c) => ({ id: c.id, title: c.title, kind: c.kind, connected: !off[n].has(c.id), ...(c.members ? { members: c.members } : {}), lastAt: c.lastAt, ...(recent(c) ? { wroteRecently: true } : {}), ...(c.muted ? { muted: true } : {}), ...(c.archived ? { archived: true } : {}) })) }
+        .sort((a, b) => (changed[b.id] || 0) - (changed[a.id] || 0) || b.lastAt - a.lastAt)
+      return { network: n, ...summary(n), chats: rows.map((c) => ({ id: c.id, title: c.title, kind: c.kind, connected: !off[n].has(c.id), ...(changed[c.id] ? { byHand: true } : {}), ...(c.members ? { members: c.members } : {}), lastAt: c.lastAt, ...(recent(c) ? { wroteRecently: true } : {}), ...(c.muted ? { muted: true } : {}), ...(c.archived ? { archived: true } : {}) })) }
     },
     change(spec = {}, confirm) {
       const n = spec.network || 'whatsapp'
@@ -116,6 +118,8 @@ export function demoChatsBackend({ user, linked }) {
       if (connect.length && !confirm) return { changed: false, needsConfirm: [{ key: 'chats', connect }] }
       const gone = (spec.disconnect || []).filter((id) => !off[n].has(id))
       connect.forEach((id) => off[n].delete(id)); gone.forEach((id) => off[n].add(id))
+      const at = Date.now()
+      for (const id of [...connect, ...gone]) changed[id] = (spec.bulk || []).includes(id) ? 0 : at
       return { changed: !!(connect.length || gone.length), network: n, now: summary(n) }
     },
   }

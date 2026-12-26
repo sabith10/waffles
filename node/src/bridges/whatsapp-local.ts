@@ -24,8 +24,9 @@ import { Database } from 'bun:sqlite'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { readPicture } from '../lib/picture'
 import { writePrivate } from '../paths'
-import type { Bridge, BridgeBatch, BridgedChatState, BridgedMessage, BridgedPerson, BridgeStatus } from './types'
+import type { Bridge, BridgeBatch, BridgedChatState, BridgedMessage, BridgedPerson, BridgedPhoto, BridgeStatus } from './types'
 import type { ChatInfo } from './choice'
 
 export const WHATSAPP_APP_ID = 'net.whatsapp.WhatsApp'
@@ -57,10 +58,12 @@ const TEXT_TYPES = '0, 7'
 const TEXT = new Set([0, 7])
 // Photos, files and the like come through as a word for what they are, with
 // the caption when there is one: "[Photo] look at this". The file itself
-// stays in WhatsApp. Calls, "X joined" and other system lines are left out,
+// stays in WhatsApp; a photo is read from there when someone looks at it (`photo`). Calls, "X joined" and other system lines are left out,
 // and so are chats with WhatsApp's own AI (…@bot), statuses, broadcasts and
 // channels.
 const MEDIA: Record<number, string> = { 1: 'Photo', 2: 'Video', 3: 'Voice message', 4: 'Contact', 5: 'Location', 8: 'Document', 11: 'GIF', 15: 'Sticker' }
+const PHOTO = 1
+const MAX_PHOTO = 25 * 1024 * 1024
 const CAPTIONED = new Set([1, 2, 8, 11])
 const DELETED = 14 // "this message was deleted"
 // How far back an import goes unless told otherwise (see `bounds`): 0, all
@@ -95,6 +98,7 @@ export type WhatsAppLocalOptions = {
   yieldMs?: number // …and waits this long between batches so the node can answer (default 5)
   refreshDays?: number // rows this recent are watched for edits and deletes (default 3)
   appRunning?: () => boolean | null // is the WhatsApp app running? (tests; default: ask the system)
+  openApp?: (front: boolean) => void | Promise<unknown> // open the WhatsApp app (tests; default: ask macOS)
   quietAfterMs?: number // app open but nothing written for this long (awake): say so (default 6 hours)
   now?: () => number // the clock, for mutes that run out (tests)
   // This process may not read WhatsApp's files (mac.ts: on a Mac only
@@ -265,7 +269,7 @@ export class WhatsAppLocalBridge implements Bridge {
   // ── Status ──────────────────────────────────────────────────────────────
   current(): BridgeStatus {
     // `problem` and `import` say the same as `error.code` and `importing`, flat, for the Mac app's menu.
-    return { ...this.st, available: this.opts.blocked ? false : existsSync(this.dbPath), problem: this.st.error?.code ?? null, import: this.st.importing ?? null, ...(this.state.imported ? { imported: this.state.imported } : {}), ...(this.st.status === 'linked' ? { history: this.history() } : {}) }
+    return { ...this.st, photos: true, available: this.opts.blocked ? false : existsSync(this.dbPath), problem: this.st.error?.code ?? null, import: this.st.importing ?? null, ...(this.state.imported ? { imported: this.state.imported } : {}), ...(this.st.status === 'linked' ? { history: this.history() } : {}) }
   }
   // How much of WhatsApp's history is here: all of it, or only part (and
   // which part), so `waffles whatsapp status` can say so and how to get the rest.
@@ -330,7 +334,7 @@ export class WhatsAppLocalBridge implements Bridge {
       if (!existsSync(path) && !/authoriz|permit|denied/i.test(msg) && tryWhatsAppAccess(dirname(path)) !== 'denied') {
         throw new BridgeError('wa_not_signed_in', "WhatsApp for Mac hasn't got any chats yet. Open it, sign in, then try again.")
       }
-      throw new BridgeError('wa_db_unreadable', `Waffles can't read WhatsApp's messages on this Mac (${path}). ${accessHint()}`)
+      throw new BridgeError('wa_db_unreadable', `Waffles can't read WhatsApp's messages on this Mac. ${accessHint()}`)
     }
   }
 
@@ -493,6 +497,29 @@ export class WhatsAppLocalBridge implements Bridge {
     }
   }
 
+  // The photo in a message. WhatsApp keeps it under Message/ in its folder, at
+  // the path on the media item (Media/<chat>/…/<uuid>.jpg), once it has been
+  // downloaded to this Mac; before that there is only a small blurry .thumb.
+  // The date finds the row through WhatsApp's own index on it.
+  async photo(m: { id: string; chatId: string; ts: number }): Promise<BridgedPhoto | null> {
+    if (this.st.status !== 'linked') return null
+    const at = m.ts / 1000 - APPLE_EPOCH
+    let r: { file: string | null; thumb: string | null } | null
+    const db = this.open()
+    try {
+      r = db.query(`SELECT i.ZMEDIALOCALPATH file, i.ZXMPPTHUMBPATH thumb
+        FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION JOIN ZWAMEDIAITEM i ON i.Z_PK = m.ZMEDIAITEM
+        WHERE m.ZMESSAGEDATE BETWEEN ? AND ? AND m.ZSTANZAID = ? AND s.ZCONTACTJID = ? AND m.ZMESSAGETYPE = ${PHOTO}`)
+        .get(at - 2, at + 2, m.id.slice(WA.length), m.chatId.slice(WA.length)) as typeof r
+    } finally { db.close() }
+    const root = join(this.dataDir, 'Message')
+    const read = (p: string | null | undefined) => (p ? readPicture(root, p.replace(/^\/?(Message\/)?/, ''), MAX_PHOTO) : null)
+    const full = read(r?.file)
+    if (full) return full
+    const thumb = read(r?.thumb)
+    return thumb && { ...thumb, preview: true }
+  }
+
   // ── Handing things over ─────────────────────────────────────────────────
   // True when whoever listens took the batch. False ("not now": the node
   // isn't signed in, or it failed) means we keep our place and offer the same
@@ -531,6 +558,18 @@ export class WhatsAppLocalBridge implements Bridge {
     try { running = Bun.spawnSync(['/usr/bin/pgrep', '-x', 'WhatsApp'], { stdout: 'ignore', stderr: 'ignore' }).exitCode === 0 } catch {}
     this.app = { at: Date.now(), running }
     return running
+  }
+
+  // Messages only arrive while WhatsApp is open, so connecting opens it if it isn't: behind
+  // what the person is doing, or in front when they have to sign in on it.
+  private async openIfClosed(front = false) {
+    this.app.at = 0
+    if (this.appRunning() !== false) return
+    try {
+      if (this.opts.openApp) await this.opts.openApp(front)
+      else await Bun.spawn(['/usr/bin/open', ...(front ? [] : ['-g']), '-b', WHATSAPP_APP_ID], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' }).exited
+    } catch (e) { this.log("whatsapp: couldn't open the app:", (e as Error).message) }
+    this.app.at = 0
   }
 
   // Linked and reading fine, but is anything going to arrive? Not while the
@@ -906,6 +945,7 @@ export class WhatsAppLocalBridge implements Bridge {
   // Nothing to scan: check that we can read, then switch on.
   async link() {
     if (this.st.status === 'linked') {
+      await this.openIfClosed()
       this.run()
       return { status: 'linked', account: this.st.account ?? null, accountName: this.st.accountName ?? null }
     }
@@ -918,8 +958,10 @@ export class WhatsAppLocalBridge implements Bridge {
     } catch (e) {
       const err = e instanceof BridgeError ? e : new BridgeError('wa_link_failed', (e as Error).message)
       this.st = { ...this.st, error: { code: err.code, message: err.message } }
+      if (err.code === 'wa_not_signed_in') await this.openIfClosed(true)
       throw err
     }
+    await this.openIfClosed()
     const acct = this.readAccount()
     const phone = acct ? phoneOfJid(acct.jid) : ''
     const account = phone ? `+${phone}` : null

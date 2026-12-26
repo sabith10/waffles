@@ -112,14 +112,16 @@ export function decodeStructuredClone(buf: Buffer): unknown {
 
 // ── The store on disk ────────────────────────────────────────────────────────
 // Where Firefox keeps WhatsApp Web's IndexedDB. WAFFLES_WA_WEB_DIR overrides
-// (tests point it at a fixture; nowhere real).
+// (tests point it at a fixture; nowhere real). WAFFLES_FIREFOX_DIR is the folder
+// of Firefox profiles to look in instead of the usual ones.
 export function defaultFirefoxWaStore(env = process.env): string | null {
   if (env.WAFFLES_WA_WEB_DIR) return env.WAFFLES_WA_WEB_DIR
-  const roots = [
+  const home = env.HOME || homedir()
+  const roots = env.WAFFLES_FIREFOX_DIR ? [env.WAFFLES_FIREFOX_DIR] : [
     join(env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Mozilla', 'Firefox', 'Profiles'), // Windows
-    join(homedir(), 'Library', 'Application Support', 'Firefox', 'Profiles'), // macOS
-    join(homedir(), '.mozilla', 'firefox'), // Linux
-    join(env.HOME || homedir(), 'snap', 'firefox', 'common', '.mozilla', 'firefox'), // Linux snap
+    join(home, 'Library', 'Application Support', 'Firefox', 'Profiles'), // macOS
+    join(home, '.mozilla', 'firefox'), // Linux
+    join(home, 'snap', 'firefox', 'common', '.mozilla', 'firefox'), // Linux snap
   ]
   for (const root of roots) {
     let names: string[]
@@ -197,7 +199,14 @@ export class FirefoxWaIdb {
   // A cheap fingerprint of model-storage's files (size+mtime): the bridge skips
   // a scan when it hasn't changed since the last look.
   stamp(dbName = 'model-storage'): string {
-    try { const st = statSync(join(this.idbDir, this.sqliteFor(dbName))); return `${st.size}:${st.mtimeMs}` } catch { return '' }
+    try {
+      const file = join(this.idbDir, this.sqliteFor(dbName))
+      const st = statSync(file)
+      // New rows land in the write-ahead log first; the main file may not move for a while.
+      let wal = ''
+      try { const w = statSync(`${file}-wal`); wal = `:${w.size}:${w.mtimeMs}` } catch {}
+      return `${st.size}:${st.mtimeMs}${wal}`
+    } catch { return '' }
   }
 }
 

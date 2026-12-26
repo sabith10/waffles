@@ -103,6 +103,10 @@ describe('the cache files', () => {
     expect(discordDirs({ APPDATA: 'C:\\Users\\p\\AppData\\Roaming' }, 'win32')[0]).toContain('discord')
     expect(discordDirs({}, 'linux').some((d) => d.includes('com.discordapp.Discord'))).toBe(true)
     expect(discordDirs({}, 'linux').some((d) => d.includes('/snap/discord/'))).toBe(true)
+    // Vesktop keeps the same cache under sessionData, on every platform (and as a Flatpak on Linux).
+    for (const p of ['darwin', 'win32', 'linux']) expect(discordDirs({}, p).some((d) => /vesktop[\\/]sessionData$/.test(d))).toBe(true)
+    expect(discordDirs({}, 'linux').some((d) => d.includes('dev.vencord.Vesktop'))).toBe(true)
+    expect(discordDirs({}, 'linux')[0]).toMatch(/discord$/)
     const dir = mkdtempSync(join(tmpdir(), 'waffles-dc-'))
     seed(dir)
     expect(findDiscordCaches({ WAFFLES_DISCORD_DIR: `${dir},/nowhere` })).toEqual([dir])

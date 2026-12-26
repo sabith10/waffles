@@ -84,6 +84,9 @@ export function discordDirs(env = process.env, platform: string = process.platfo
   const dirs = ['discord', 'discordptb', 'discordcanary'].map((n) => join(base, n))
   // Linux: also the Snap and Flatpak installs, which keep their data in their own folders.
   if (platform === 'linux') dirs.push(join(h, 'snap', 'discord', 'current', '.config', 'discord'), join(h, '.var', 'app', 'com.discordapp.Discord', 'config', 'discord'))
+  // Vesktop (discord.com in its own window, common on Linux) keeps the same cache one folder down.
+  dirs.push(join(base, 'vesktop', 'sessionData'))
+  if (platform === 'linux') dirs.push(join(h, '.var', 'app', 'dev.vencord.Vesktop', 'config', 'vesktop', 'sessionData'))
   return dirs
 }
 export const cacheDirOf = (dir: string) => join(dir, 'Cache', 'Cache_Data')

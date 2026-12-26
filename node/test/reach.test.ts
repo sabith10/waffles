@@ -34,7 +34,7 @@ beforeAll(async () => {
   saveConfig(home, { server: fake.url, deviceName: 'me' })
   fake.expectLogin({ id: 'u_me', name: 'Me' })
   await login({ home, openUrl: () => {}, say: () => {}, intervalMs: 5 })
-  node = await startNode({ home, log: () => {}, bridges: { whatsapp: false, slack: false, teams: false, email: false } as any, relationships: { whatsappDir: false }, agentRuntime: { harness: () => null } })
+  node = await startNode({ home, log: () => {}, bridges: { whatsapp: false, slack: false, teams: false, email: false } as any, agentRuntime: { harness: () => null } })
   const end = Date.now() + 5000
   while (!(await rpc('contacts', {})).some?.((u: any) => u.id === 'u_priya') && Date.now() < end) await Bun.sleep(20)
 })

@@ -6,46 +6,55 @@
 //   waffles open [--browser]          bring the Mac app's window forward; without the app (or with --browser), open the sidebar in your browser
 //   waffles mcp                       stdio MCP server for Claude Code / Codex CLI
 //   waffles contacts [whatsapp [name]] who you can message
-//   waffles invite                    make an invite link for someone new
+//   waffles invite <level>            make an invite link for someone new
 //   waffles whatsapp status           what Waffles has of your WhatsApp, and whether it is keeping up
 //   waffles whatsapp reimport         read WhatsApp history again (--days N, --all, --per-chat N, --chats N)
+//   waffles whatsapp link             connect WhatsApp (Windows, ZapZap on Linux): restarts it once to take its key
+//   waffles whatsapp unlock           take the key again (after WhatsApp was linked again on this computer)
 //   waffles <source> chats [connect|disconnect <name>…]  which chats come in (`groups`: only groups)
 //   waffles slack link|status|unlink|reimport|manifest  read Slack: from the Slack app on this computer, or through an app you create
 //   waffles teams link|status|reimport|unlink  read your Teams chats and channels (read-only)
 //   waffles discord link|status|reimport|unlink  read the chats the Discord app has loaded (read-only)
+//   waffles imessage link|status|reimport|unlink  read the Messages app's chats on this Mac (read-only)
+//   waffles telegram link|status|reimport|unlink  sign in to Telegram and read the chats you switch on (read-only)
 //   waffles email status | connect gmail | disconnect <account>   (only with WAFFLES_EMAIL=1: not in releases)
+//   waffles wrapped [facts|guide|add <file>|clear]  your year on WhatsApp, counted on this computer (wrapped.ts)
 //   waffles logout                    unlink this Mac
 //   waffles service install|uninstall|restart  run the node at login (launchd, systemd --user on Linux,
 //                                 a Run entry and `waffles supervise` on Windows)
 //   waffles daemon                    run the node in the foreground
 
+import { TIERS, TIER_PEOPLE, isTier } from './policy'
 import { appendFileSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { localClient } from './client'
-import { findMacApp, showMacApp } from './mac'
+import { findMacApp } from './mac'
+import { showApp } from './show-app'
 import { collapsing } from './log'
 import { login, logout, openInBrowser } from './login'
-import { ensureHome, loadConfig, localToken, wafflesHome } from './paths'
+import { THIS, ensureHome, loadConfig, localToken, wafflesHome } from './paths'
 import { serverApi } from './server-api'
 import { installService, isWindows, label as serviceLabel, lingerHint, serviceInstalled, startWindows, stopWindows, supervisorPid, uninstallService, unitName } from './service'
 
-const THIS = process.platform === 'darwin' ? 'this Mac' : 'this computer'
 const HELP = `Waffles: messages beside your agent (the command is waffles)
 
   waffles login                  link ${THIS} to your Waffles account
   waffles status                 check that everything's running
-  waffles open                   open your chats: the Waffles app on a Mac, else the browser
+  waffles open                   open your chats: the Waffles app, or the browser if it isn't installed
                                    --browser (always the browser)
   waffles contacts               list the people you can message
                                    waffles contacts whatsapp [name]
-  waffles invite                 make an invite link for someone new
+  waffles invite <level>         make an invite link for someone new: close, team, group or acquaintance
   waffles mcp                    MCP server for Claude Code and Codex
                                    claude mcp add waffles -- waffles mcp
   waffles whatsapp status        what Waffles has of your WhatsApp
   waffles whatsapp reimport      read WhatsApp history again
                                    --days N (only the last N days), --all,
                                    --per-chat N, --chats N
-  waffles whatsapp chats         which chats come in (also slack, discord, teams, email)
+  waffles whatsapp link          connect WhatsApp (Windows; ZapZap on Linux).
+                                   Restarts WhatsApp once to take its key.
+  waffles whatsapp unlock        take the key again, after WhatsApp was linked again here
+  waffles whatsapp chats         which chats come in (also slack, discord, teams, imessage, telegram, email)
                                    connect|disconnect <name or id>... [--confirm]
   waffles slack link             bring in your Slack (read-only)
   waffles slack status|unlink|reimport
@@ -57,6 +66,12 @@ const HELP = `Waffles: messages beside your agent (the command is waffles)
   waffles discord status|reimport|unlink
   waffles discord inspect        what the Discord app keeps on this computer, as counts
                                    (counts only, no messages)
+  waffles imessage link          read the Messages app's chats on this Mac (reply in Messages)
+  waffles imessage status|reimport|unlink
+  waffles imessage inspect       what Messages keeps on this Mac, as counts
+  waffles telegram link          sign in to Telegram with your phone (read-only; no chat comes in yet)
+  waffles telegram chats connect <name>...   switch a chat on
+  waffles telegram status|reimport|unlink
 ${process.env.WAFFLES_EMAIL === '1' ? `  waffles email status           your mail accounts, and which are read
   waffles email connect gmail    add a Gmail account (opens Google's consent page)
 ` : ''}  waffles settings               your settings, each with what it does (guide: how to set up)
@@ -71,6 +86,9 @@ ${process.env.WAFFLES_EMAIL === '1' ? `  waffles email status           your mai
   waffles agent set --harness auto|claude|codex --model sonnet --turns 30
                    --quiet off|22-8 --calendar <ics> --documents <folder|none>
   waffles digest                 what your agent picked up for you (seen: mark read)
+  waffles wrapped                your year on WhatsApp, counted on ${THIS}: no AI, nothing sent.
+                                   The Waffles window shows it as a story in December and January.
+                                   guide (for your agent: how to add its own cards)
   waffles logout                 unlink ${THIS}
   waffles service install|uninstall  start Waffles when you log in
   waffles service restart        restart the node
@@ -188,12 +206,14 @@ function historyPart(h: { days: number; perChat: number; chats: number }) {
 
 // One network's line(s) for `waffles status` and `waffles whatsapp status`.
 function whatsappLines(s: any, full = false): string[] {
-  if (!s || s.status === 'unlinked' || !s.status) return full ? [s?.error?.message ? `WhatsApp: not connected. ${s.error.message}` : 'WhatsApp: not connected.'] : []
+  if (!s || s.status === 'unlinked' || !s.status) {
+    // Windows and ZapZap: found, but connecting restarts WhatsApp once, so the person asks for it.
+    const found = s?.available && s.needsConnect ? `WhatsApp: found on ${THIS}, not connected. Run \`waffles whatsapp link\` (it restarts WhatsApp once).` : ''
+    return full ? [s?.error?.message ? `WhatsApp: not connected. ${s.error.message}` : found || 'WhatsApp: not connected.'] : found ? [found] : []
+  }
   const out: string[] = []
-  const how = `reading the WhatsApp app on ${THIS} (reply in WhatsApp itself)`
+  const how = s.via === 'firefox' ? `reading WhatsApp Web in Firefox on ${THIS} (reply in WhatsApp itself)` : `reading the WhatsApp app on ${THIS} (reply in WhatsApp itself)`
   out.push(`WhatsApp: connected${s.account ? ` as ${s.account}` : ''}, ${how}`)
-  // Windows: who wrote, when and where, but not the words (WhatsApp for Windows encrypts them).
-  if (s.activityOnly) out.push(`  ${s.note || 'Activity only: no message text on this computer.'}`)
   if (s.here) out.push(`  Here: ${num(s.here.chats)} chats, ${num(s.here.messages)} messages`)
   // The first import is all of WhatsApp's history: on a big account that is a while, so say what is going on.
   if (s.importing) out.push(`  Importing all your WhatsApp history, newest chats first: ${num(s.importing.done)} of ${num(s.importing.total)} messages`, '  Recent chats are already here. It carries on in the background, and after a restart picks up where it stopped.')
@@ -333,12 +353,14 @@ async function status() {
     if (s.agent) say(agentLine(s.agent))
     const wa = s.bridges?.whatsapp
     if (wa && s.signedIn) for (const l of whatsappLines(await local.rpc('bridge', { op: 'status', network: 'whatsapp' }).catch(() => wa))) say(l)
-    else if (wa?.available) say(`WhatsApp: found on ${THIS}; it starts coming in once you sign in (\`waffles login\`).`)
-    else if (wa?.available === false && isWindows()) say("WhatsApp: WhatsApp for Windows isn't on this computer. Once it is (and signed in), Waffles shows who wrote, when and where; not the words, which WhatsApp encrypts here.")
+    else if (wa?.available) say(!wa.needsConnect ? `WhatsApp: found on ${THIS}; it starts coming in once you sign in (\`waffles login\`).` : `WhatsApp: found on ${THIS}. Sign in (\`waffles login\`), then connect it with \`waffles whatsapp link\`.`)
+    else if (wa?.available === false && isWindows()) say("WhatsApp: WhatsApp for Windows isn't on this computer. Once it is (and signed in), run `waffles whatsapp link`. Or sign in to web.whatsapp.com in Firefox and restart Waffles.")
     const sl = s.bridges?.slack
     if (sl && s.signedIn) for (const l of slackLines(await local.rpc('bridge', { op: 'status', network: 'slack' }).catch(() => sl))) say(l)
     if (s.bridges?.teams && s.signedIn) for (const l of teamsLines(await local.rpc('bridge', { op: 'status', network: 'teams' }).catch(() => s.bridges.teams))) say(l)
     if (s.bridges?.discord && s.signedIn) for (const l of discordLines(await local.rpc('bridge', { op: 'status', network: 'discord' }).catch(() => s.bridges.discord))) say(l)
+    if (s.bridges?.imessage?.mode && s.signedIn) for (const l of imessageLines(await local.rpc('bridge', { op: 'status', network: 'imessage' }).catch(() => s.bridges.imessage))) say(l)
+    if (s.bridges?.telegram && s.signedIn) for (const l of telegramLines(await local.rpc('bridge', { op: 'status', network: 'telegram' }).catch(() => s.bridges.telegram))) say(l)
   } catch {}
 }
 
@@ -377,7 +399,25 @@ async function whatsapp(sub: string | undefined, args: string[]) {
     }
     return
   }
-  say('Usage: waffles whatsapp status | waffles whatsapp reimport [--days N | --all] [--per-chat N] [--chats N] | waffles whatsapp chats')
+  if (sub === 'link' || sub === 'unlock') {
+    // Windows, and ZapZap on Linux: connecting takes the key that reads message
+    // text from the WhatsApp app as it starts (./bridges/whatsapp-unlock.ts).
+    // `unlock` takes it again (after WhatsApp was linked again here). Done from
+    // this terminal, in the person's own session, and handed to the node.
+    const s = await local.rpc('bridge', { op: 'status', network: 'whatsapp' })
+    if (s.status === 'linked' && sub === 'link') return say('WhatsApp is already connected.')
+    if (process.platform === 'darwin' || s.via === 'firefox') { const r = await local.rpc('bridge', { op: 'link', network: 'whatsapp' }); return say(r.status === 'linked' ? 'WhatsApp is connected.' : `WhatsApp: not connected. ${r.message || ''}`) }
+    if (s.available === false) return say(`WhatsApp: ${isWindows() ? "WhatsApp for Windows isn't" : "ZapZap isn't"} set up on this computer. Open it, sign in, then try again.`)
+    const { unlock, saveCapture } = await import('./bridges/whatsapp-unlock')
+    say('This closes WhatsApp and opens it again, twice, to read its key. Nothing is sent anywhere.')
+    try {
+      const capture = await unlock({ say: (l) => say(`  ${l}`) })
+      await local.rpc('bridge', { op: 'link', network: 'whatsapp', capture: saveCapture(home, capture) })
+    } catch (e) { return say(`WhatsApp: not connected. ${(e as Error).message}`) }
+    say('WhatsApp is connected. Your chats are coming in.')
+    return
+  }
+  say('Usage: waffles whatsapp status | waffles whatsapp reimport [--days N | --all] [--per-chat N] [--chats N] | waffles whatsapp link | waffles whatsapp unlock | waffles whatsapp chats')
 }
 
 async function teams(sub: string | undefined, args: string[]) {
@@ -437,6 +477,123 @@ async function teams(sub: string | undefined, args: string[]) {
     return say('Teams is disconnected and its sign-in forgotten. What came in stays here.')
   }
   say('Usage: waffles teams link [--chats-only] [--device] | status | reimport [--days N | --all] | unlink | inspect [folder]')
+}
+
+// iMessage's line(s) for `waffles status` and `waffles imessage status`.
+function imessageLines(s: any, full = false): string[] {
+  if (s?.code === 'not_set_up') return full ? ['iMessage comes in on a Mac only, through Waffles for Mac: it reads the Messages app there.'] : []
+  if (!s || s.status === 'unlinked' || !s.status) return full ? [s?.error?.message ? `iMessage: not connected. ${s.error.message}` : 'iMessage: not connected. `waffles imessage link` to read the Messages app on this Mac.'] : []
+  const out = [`iMessage: reading the Messages app on this Mac${s.account ? ` (${s.account})` : ''}, read-only (reply in Messages itself)`]
+  if (s.here) out.push(`  Here: ${num(s.here.chats)} chats, ${num(s.here.messages)} messages`)
+  if (s.importing) out.push(`  Importing: ${num(s.importing.done)} of ${num(s.importing.total)} messages`)
+  else if (full && s.imported) out.push(`  Last import: ${num(s.imported.messages)} messages from ${num(s.imported.chats)} chats, ${ago(s.imported.at)}`)
+  if (full && s.history?.partial) out.push(`  Only part of the history is here${s.history.days ? ` (the last ${s.history.days} days)` : ''}. \`waffles imessage reimport --all\` brings in the rest.`)
+  if (s.error?.message) out.push(`  Problem: ${s.error.message}`)
+  return out
+}
+
+async function imessage(sub: string | undefined, args: string[]) {
+  // A look at the Messages database on this Mac, as counts only (no names, no
+  // text). Reads it from this program, so macOS judges the terminal, not the app.
+  if (sub === 'inspect') {
+    const { inspectMessages } = await import('./bridges/imessage-local')
+    return say(JSON.stringify(inspectMessages(args.find((a) => !a.startsWith('--'))), null, 2))
+  }
+  const local = localClient({ home })
+  const h = await local.health()
+  if (!h.ok) return say(nodeLine(h))
+  const st = () => local.rpc('bridge', { op: 'status', network: 'imessage' })
+  if (sub === 'status' || sub === undefined) {
+    for (const l of imessageLines(await st(), true)) say(l)
+    return
+  }
+  if (sub === 'link') {
+    await local.rpc('bridge', { op: 'link', network: 'imessage' })
+    return say('Connected: Waffles reads the Messages app\'s chats on this Mac (read-only; reply in Messages). Nothing is sent, and nothing leaves this Mac.\nEvery chat with a person or a group comes in, with its history; texts from short codes and named senders (one-time codes, delivery notices) are left out. `waffles imessage chats` chooses which chats; `waffles imessage status` shows how far along it is.')
+  }
+  if (sub === 'reimport') {
+    const all = args.includes('--all')
+    const days = flag(args, '--days')
+    if (days !== undefined && !/^\d+$/.test(days)) return say('--days takes a number of days, like --days 30. For everything, use --all.')
+    const r = await local.rpc('bridge', { op: 'reimport', network: 'imessage', ...(all ? { all: true } : {}), ...(days !== undefined ? { days: Number(days) } : {}) })
+    return say(`Reading Messages again (${num(r.total)} messages${all ? ', all history' : days !== undefined ? `, the last ${days} days` : ''}). What is already here is left as it is. \`waffles imessage status\` shows how far along it is.`)
+  }
+  if (sub === 'unlink') {
+    await local.rpc('bridge', { op: 'unlink', network: 'imessage' })
+    return say('iMessage is disconnected: Waffles stops reading the Messages app. What came in stays here.')
+  }
+  say('Usage: waffles imessage link | status | reimport [--days N | --all] | unlink | inspect')
+}
+
+// Telegram's line(s) for `waffles status` and `waffles telegram status`.
+function telegramLines(s: any, full = false): string[] {
+  if (!s || s.status === 'unlinked' || !s.status) {
+    if (!full) return []
+    if (s && s.available === false) return ["Telegram: this copy of Waffles has no Telegram app id, so it can't sign in to Telegram."]
+    return [s?.error?.message ? `Telegram: not connected. ${s.error.message}` : 'Telegram: not connected. `waffles telegram link` to sign in with your phone.']
+  }
+  if (s.status === 'linking') return ['Telegram: waiting for you to finish signing in (`waffles telegram link`).']
+  const out = [`Telegram: signed in as ${s.accountName || s.account || 'you'}, read-only (reply in Telegram itself)`]
+  const k = s.chats
+  if (k && k.total !== null) out.push(k.connected ? `  Chats switched on: ${num(k.connected)} of ${num(k.total)}` : `  No chat is switched on yet, so nothing comes in. \`waffles telegram chats\` lists them; \`waffles telegram chats connect <name>\` switches one on.`)
+  if (s.here?.messages) out.push(`  Here: ${num(s.here.chats)} chats, ${num(s.here.messages)} messages`)
+  if (s.importing) out.push(`  Bringing in history: ${num(s.importing.done)} of ${num(s.importing.total)} chats`)
+  if (s.error?.message) out.push(`  Problem: ${s.error.message}`)
+  if (full) out.push('  This session is listed in Telegram under Settings › Devices. `waffles telegram unlink` ends it.')
+  return out
+}
+
+async function telegram(sub: string | undefined, args: string[]) {
+  const local = localClient({ home })
+  const h = await local.health()
+  if (!h.ok) return say(nodeLine(h))
+  const st = async () => ({ ...(await local.rpc('bridge', { op: 'status', network: 'telegram' })), chats: (await local.rpc('state').catch(() => null))?.bridges?.telegram?.chats })
+  if (sub === 'status' || sub === undefined) {
+    for (const l of telegramLines(await st(), true)) say(l)
+    return
+  }
+  if (sub === 'link') {
+    let r = await local.rpc('bridge', { op: 'link', network: 'telegram' })
+    if (r.status !== 'linked') {
+      const { default: encodeQR } = await import('qr')
+      const ask = secretLines()
+      say('Waffles signs in to your Telegram account as one more device, to read the chats you then switch on. It never sends and never marks anything read.')
+      say('On your phone: Telegram › Settings › Devices › Link Desktop Device, and scan this code. It changes every half minute.\n')
+      let shown = ''
+      const until = Date.now() + 5 * 60_000
+      while (r.status === 'linking' && Date.now() < until) {
+        if (r.needsPassword) {
+          if (r.error?.code === 'telegram_wrong_password') say(r.error.message)
+          const password = await ask("Your Telegram two-step password (it goes to Telegram from this computer, and isn't kept): ")
+          if (!password) { await local.rpc('bridge', { op: 'unlink', network: 'telegram' }); return say('Cancelled.') }
+          await local.rpc('bridge', { op: 'link', network: 'telegram', password })
+          shown = ''
+        } else if (r.qr?.url && r.qr.url !== shown) {
+          shown = r.qr.url
+          say(encodeQR(shown, 'ascii'))
+        }
+        await Bun.sleep(1000)
+        r = await local.rpc('bridge', { op: 'status', network: 'telegram' })
+      }
+      if (r.status !== 'linked') {
+        if (r.status === 'linking') await local.rpc('bridge', { op: 'unlink', network: 'telegram' }).catch(() => {})
+        return say(r.error?.message || 'Telegram was not connected: the code was not scanned in time. Run `waffles telegram link` again.')
+      }
+    }
+    return say(`Connected as ${r.accountName || r.account || 'you'}. No chat comes in yet: you choose them.\n\`waffles telegram chats\` lists your chats; \`waffles telegram chats connect <name>\` switches one on, and brings in its recent history.\nBots, channels, Saved Messages, protected chats and self-destructing messages are never read.`)
+  }
+  if (sub === 'reimport') {
+    const all = args.includes('--all')
+    const days = flag(args, '--days')
+    if (days !== undefined && !/^\d+$/.test(days)) return say('--days takes a number of days, like --days 30. For everything, use --all.')
+    const r = await local.rpc('bridge', { op: 'reimport', network: 'telegram', ...(all ? { all: true } : {}), ...(days !== undefined ? { days: Number(days) } : {}) })
+    return say(`Reading ${num(r.total)} Telegram chat${r.total === 1 ? '' : 's'} again${all ? ', all history' : days !== undefined ? `, the last ${days} days` : ''}. \`waffles telegram status\` shows how far along it is.`)
+  }
+  if (sub === 'unlink') {
+    await local.rpc('bridge', { op: 'unlink', network: 'telegram' })
+    return say('Telegram is disconnected: Waffles signed out, and the session is gone from Telegram\'s Devices list. What came in stays here.')
+  }
+  say('Usage: waffles telegram link | status | chats [connect|disconnect <name>...] | reimport [--days N | --all] | unlink')
 }
 
 // Discord's line(s) for `waffles status` and `waffles discord status`.
@@ -682,8 +839,7 @@ async function agentCmd(sub = 'status', args: string[]) {
     case 'audit': {
       const who = positional(args).join(' ')
       const a = await nodeRpc('agent_audit', { user: who })
-      say(`${a.name}: your tier ${a.tier}${a.actsAs !== a.tier ? `, your agent acts as ${a.actsAs}` : ''}; sharing ${a.sharing}`)
-      if (a.why) say(`  ${a.why}`)
+      say(`${a.name}: your tier ${a.tier}; sharing ${a.sharing}`)
       say(`  may volunteer: ${a.volunteers.enrich ? 'context after your messages' : 'nothing unprompted'}${a.volunteers.notesEveryDays ? `, a "what's new" note every ${a.volunteers.notesEveryDays} days at most` : ''}${a.volunteers.freeBusy ? ', free/busy' : ''}`)
       say(`  may pass on: ${a.mayShare.length ? a.mayShare.join(' · ') : 'nothing from your picture'}`)
       say(`\nShared with them (${a.shared.length}):`)
@@ -714,7 +870,7 @@ async function digestCmd(sub: string | undefined, args: string[]) {
 async function main() {
   const [cmd, sub, ...rest] = process.argv.slice(2)
   // `waffles <source> chats` (and `groups`, only groups): which chats come in (cli-chats.ts).
-  if ((sub === 'chats' || sub === 'groups') && ['whatsapp', 'slack', 'teams', 'email', 'discord'].includes(cmd)) {
+  if ((sub === 'chats' || sub === 'groups') && ['whatsapp', 'slack', 'teams', 'email', 'discord', 'imessage', 'telegram'].includes(cmd)) {
     const local = localClient({ home })
     const h = await local.health()
     if (!h.ok) return say(nodeLine(h))
@@ -742,7 +898,7 @@ async function main() {
     case 'status':
       return status()
     case 'open': {
-      if (sub !== '--browser' && showMacApp(home)) return say('Opened Waffles.')
+      if (sub !== '--browser' && (await showApp(home))) return say('Opened Waffles.')
       const h = await localClient({ home }).health()
       if (!h.base) return say(nodeLine(h))
       // A one-time link: the sidebar page only opens with one (api.ts).
@@ -772,8 +928,11 @@ async function main() {
     case 'invite': {
       const cfg = loadConfig(home)
       if (!cfg.deviceToken) return say('Not signed in. Run `waffles login`.')
-      const { url } = await serverApi(cfg.server, cfg.deviceToken).invite()
-      return say(`Send this link to someone you want on Waffles:\n  ${url}`)
+      const level = sub
+      const levels = TIERS.map((t) => `  ${t.padEnd(13)} ${TIER_PEOPLE[t].who}`).join('\n')
+      if (!isTier(level)) return say(`How do you know them? \`waffles invite <level>\`:\n${levels}`)
+      const { url } = await serverApi(cfg.server, cfg.deviceToken).invite({ tier: level })
+      return say(`Send this link to someone you want on Waffles:\n  ${url}\n\nYou'll be on each other's list as ${TIER_PEOPLE[level].name}. ${TIER_PEOPLE[level].shares}`)
     }
     case 'supervise': {
       const { supervise } = await import('./supervise')
@@ -800,6 +959,8 @@ async function main() {
       const { runAgentMcp } = await import('./agent/mcp')
       return runAgentMcp()
     }
+    case 'wrapped':
+      return (await import('./wrapped')).wrappedCmd(home, [sub, ...rest].filter(Boolean) as string[], say)
     case 'digest':
       return digestCmd(sub, rest)
     case 'whatsapp':
@@ -812,6 +973,10 @@ async function main() {
       return email(sub, rest)
     case 'discord':
       return discord(sub, rest)
+    case 'imessage':
+      return imessage(sub, rest)
+    case 'telegram':
+      return telegram(sub, rest)
     case undefined:
     case 'help':
     case '-h':

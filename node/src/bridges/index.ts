@@ -2,14 +2,15 @@
 //
 // WhatsApp is read from the WhatsApp app on this computer, and nowhere else:
 //   on a Mac: the WhatsApp app's database (./whatsapp-local.ts). Nothing is linked.
-//   on Windows: WhatsApp for Windows' IndexedDB, activity only
-//           (./whatsapp-windows.ts): the text there is encrypted.
-// Elsewhere (Linux, hosted nodes) there is no WhatsApp bridge.
+//   on Windows: WhatsApp for Windows' IndexedDB (./whatsapp-windows.ts).
+//   on Linux: ZapZap's store, by the same reader; or WhatsApp Web in Firefox
+//           (./whatsapp-web.ts) where there is no ZapZap.
+// On Windows and in ZapZap the text is encrypted, so connecting takes the key
+// once from the app itself (./whatsapp-unlock.ts): nothing is read before that.
 //
 // Slack is read-only, through a Slack app the person creates in their own
-// workspace (./slack.ts). It is there on every node the person runs
-// themselves and does nothing until they connect a workspace; a node the
-// server hosts for someone passes `slack: false`.
+// workspace (./slack.ts). It is there on every node and does nothing until
+// they connect a workspace.
 //
 // Teams comes two ways, like WhatsApp:
 //   local   read the new Teams client's own cache on this computer
@@ -23,6 +24,12 @@
 // (./discord-local.ts): what the app has fetched, read-only, never Discord's
 // servers. There on every node the person runs; nothing is read until linked.
 //
+// iMessage reads the Messages app's database on a Mac (./imessage-local.ts):
+// read-only, Mac only, and nothing is read until it is linked.
+// Telegram signs in to the person's own account, as one more device
+// (./telegram.ts): read-only, on every computer, and no chat comes in until the
+// person switches it on. It needs the build's Telegram app id (./telegram-client.ts).
+//
 // Email reads the mail apps' own stores (./email.ts, a reader per app; Apple
 // Mail first): every account, read-only. Off unless asked for (`email: {}` or WAFFLES_EMAIL=1);
 // releases leave it off (the owner, 2026-12-17: agents reach email themselves),
@@ -30,9 +37,10 @@
 
 import type { Bridge, Network } from './types'
 import { whatsappLocalBridge, type WhatsAppLocalOptions } from './whatsapp-local'
-import { defaultWindowsStoreDir, isWindowsStore, whatsappWindowsBridge } from './whatsapp-windows'
+import { defaultWindowsStoreDir, hasWindowsStore, isWindowsStore, whatsappWindowsBridge, type WhatsAppWindowsOptions } from './whatsapp-windows'
 import { defaultFirefoxWaStore } from '../lib/firefox-idb'
 import { whatsappWebBridge, type WhatsAppWebOptions } from './whatsapp-web'
+import { defaultZapZapStoreDir } from './whatsapp-unlock'
 import { emailBridge, type EmailOptions } from './email'
 import { AppleMailReader } from './mail/apple-mail'
 import { GmailReader, gmailClient, type GmailOptions } from './mail/gmail'
@@ -41,10 +49,14 @@ import { slackBridge, type SlackOptions } from './slack'
 import { teamsBridge, type TeamsOptions } from './teams'
 import { teamsAppInstalled, teamsLocalBridge, type TeamsLocalOptions } from './teams-local'
 import { discordLocalBridge, type DiscordLocalOptions } from './discord-local'
+import { imessageLocalBridge, type IMessageLocalOptions } from './imessage-local'
+import { telegramBridge, type TelegramOptions } from './telegram'
+import { telegramApp, telegramClient } from './telegram-client'
+import encodeQR from 'qr'
 
 export type { Bridge, BridgeBatch, BridgedChatState, BridgeStatus, BridgedMessage, BridgedPerson, MailAccount, Network } from './types'
 
-export const NETWORKS: Network[] = ['whatsapp', 'slack', 'teams', 'email', 'discord']
+export const NETWORKS: Network[] = ['whatsapp', 'slack', 'teams', 'email', 'discord', 'imessage', 'telegram']
 
 export type BridgeOptions = {
   home: string
@@ -53,18 +65,22 @@ export type BridgeOptions = {
   // false turns WhatsApp off; `local` are the local bridge's options (a
   // folder there runs the local bridge on any system, for tests).
   whatsapp?: { mode?: WhatsAppMode; local?: Partial<Omit<WhatsAppLocalOptions, 'home' | 'log'>>; web?: Partial<Omit<WhatsAppWebOptions, 'home' | 'log'>> } | false
-  // false turns Slack off (hosted nodes); an object overrides its options.
+  // false turns Slack off; an object overrides its options.
   slack?: Partial<Omit<SlackOptions, 'home' | 'log'>> | false
   // false turns Teams off. It reads nothing until someone switches it on.
   teams?: (Partial<Omit<TeamsOptions, 'home' | 'log'>> & { mode?: TeamsMode; local?: Partial<Omit<TeamsLocalOptions, 'home' | 'log'>> }) | false
   // false turns Discord off. It reads nothing until someone switches it on.
   discord?: Partial<Omit<DiscordLocalOptions, 'home' | 'log'>> | false
+  // false turns iMessage off. Mac only (a folder given here runs it anywhere, for tests); it reads nothing until someone switches it on.
+  imessage?: Partial<Omit<IMessageLocalOptions, 'home' | 'log'>> | false
+  // false turns Telegram off. `api` stands in for Telegram (tests). It reads nothing until someone signs in, and then only the chats they switch on.
+  telegram?: (Partial<Omit<TelegramOptions, 'home' | 'log'>> & { version?: string }) | false
   // Email (Apple Mail on a Mac, Gmail by signing in). Absent: only when WAFFLES_EMAIL=1. false: off.
   email?: (Partial<Omit<EmailOptions, 'home' | 'log'>> & { gmail?: Partial<Omit<GmailOptions, 'home' | 'log'>> }) | false
 }
 
-// 'local' reads the installed WhatsApp app's store (Mac, or WhatsApp for
-// Windows: activity only). 'web' reads WhatsApp Web's IndexedDB in Firefox,
+// 'local' reads the installed WhatsApp app's store (Mac, WhatsApp for
+// Windows, ZapZap). 'web' reads WhatsApp Web's IndexedDB in Firefox,
 // with message text (./whatsapp-web.ts).
 export type WhatsAppMode = 'local' | 'web'
 export type TeamsMode = 'local' | 'graph'
@@ -102,20 +118,13 @@ export function whatsappMode(wa: Exclude<BridgeOptions['whatsapp'], false | unde
   if (platform === 'darwin') return 'local'
   if (platform === 'win32') {
     // Prefer the installed app's store; fall back to Firefox WhatsApp Web.
-    const winDir = env.WAFFLES_WA_DIR
-    if ((!winDir || isWindowsStore(winDir))) {
-      const hasWin = !!(winDir ? isWindowsStore(winDir) : false) || hasWindowsWhatsApp(env)
-      if (!hasWin && defaultFirefoxWaStore(env)) return 'web'
-    }
+    // A folder named on purpose (WAFFLES_WA_DIR) is always the local bridge's.
+    if (!env.WAFFLES_WA_DIR && !hasWindowsStore(env) && defaultFirefoxWaStore(env)) return 'web'
     return 'local'
   }
-  // Linux and hosted nodes: WhatsApp Web in Firefox if it is there.
+  // Linux: ZapZap if it has WhatsApp's data, else WhatsApp Web in Firefox if that is there.
+  if (platform === 'linux' && defaultZapZapStoreDir(env)) return 'local'
   return defaultFirefoxWaStore(env) ? 'web' : null
-}
-
-// Is WhatsApp for Windows (the LevelDB store) present on this computer?
-function hasWindowsWhatsApp(env = process.env): boolean {
-  try { return isWindowsStore(defaultWindowsStoreDir(env)) } catch { return false }
 }
 
 export function createBridges(opts?: BridgeOptions): Map<Network, Bridge> {
@@ -131,9 +140,12 @@ export function createBridges(opts?: BridgeOptions): Map<Network, Bridge> {
       // Firefox WhatsApp Web, with message text (./whatsapp-web.ts).
       bridges.set('whatsapp', whatsappWebBridge({ home: opts.home, log: opts.log, dataDir: web?.dataDir ?? process.env.WAFFLES_WA_WEB_DIR, pollMs: web?.pollMs, batch: web?.batch }))
     } else if (mode === 'local' && (opts.platform ?? process.platform) === 'win32' && (!dir || isWindowsStore(dir))) {
-      // Windows: activity only (./whatsapp-windows.ts).
-      const { dataDir, pollMs, historyDays, batch } = (local || {}) as { dataDir?: string; pollMs?: number; historyDays?: number; batch?: number }
-      bridges.set('whatsapp', whatsappWindowsBridge({ home: opts.home, log: opts.log, dataDir, pollMs, historyDays, batch }))
+      // Windows (./whatsapp-windows.ts).
+      const { dataDir, pollMs, historyDays, batch, takeKey } = (local || {}) as Partial<WhatsAppWindowsOptions>
+      bridges.set('whatsapp', whatsappWindowsBridge({ home: opts.home, log: opts.log, dataDir, pollMs, historyDays, batch, takeKey }))
+    } else if (mode === 'local' && (opts.platform ?? process.platform) === 'linux' && !local?.dataDir && defaultZapZapStoreDir()) {
+      // Linux: ZapZap keeps WhatsApp Web's store the way WhatsApp for Windows does.
+      bridges.set('whatsapp', whatsappWindowsBridge({ home: opts.home, log: opts.log, dataDir: defaultZapZapStoreDir()!, app: 'ZapZap', takeKey: (local as Partial<WhatsAppWindowsOptions> | undefined)?.takeKey }))
     } else if (mode === 'local') {
       // On a Mac only Waffles.app's node reads WhatsApp's files (mac.ts).
       const blocked = local?.blocked !== undefined ? local.blocked : otherAppsBlock({ explicitDir: !!local?.dataDir })
@@ -157,6 +169,22 @@ export function createBridges(opts?: BridgeOptions): Map<Network, Bridge> {
     const dc = opts.discord || {}
     bridges.set('discord', discordLocalBridge({ home: opts.home, log: opts.log, ...dc, blocked: dc.blocked !== undefined ? dc.blocked : appBlock('discord', 'Discord', !!dc.dirs || !!process.env.WAFFLES_DISCORD_DIR) }))
   }
+  if (opts && opts.imessage !== false && ((opts.platform ?? process.platform) === 'darwin' || opts.imessage?.dataDir)) {
+    // The Messages app's database (./imessage-local.ts): read-only, off until linked.
+    const im = opts.imessage || {}
+    bridges.set('imessage', imessageLocalBridge({ home: opts.home, log: opts.log, ...im, blocked: im.blocked !== undefined ? im.blocked : appBlock('imessage', 'iMessage', !!im.dataDir || !!process.env.WAFFLES_IMESSAGE_DIR) }))
+  }
+  if (opts && opts.telegram !== false) {
+    // The person's own Telegram account (./telegram.ts): off until they sign in.
+    const { version, ...tgo } = opts.telegram || {}
+    const app = telegramApp()
+    const log = opts.log
+    bridges.set('telegram', telegramBridge({
+      home: opts.home, log, qrSvg: (url) => encodeQR(url, 'svg'),
+      ...(app ? { api: (dir: string) => telegramClient(dir, app, { version, log }) } : {}),
+      ...tgo,
+    }))
+  }
   const email = opts?.email
   if (opts && email !== false && (email || process.env.WAFFLES_EMAIL === '1')) {
     // The same rule as WhatsApp: on a Mac only Waffles.app's node reads Mail's folder (mac.ts).
@@ -175,6 +203,6 @@ export function createBridges(opts?: BridgeOptions): Map<Network, Bridge> {
 
 // Plain English for "this bridge doesn't exist yet".
 export function notSetUp(network: string) {
-  const name = network === 'whatsapp' ? 'WhatsApp' : network === 'slack' ? 'Slack' : network === 'teams' ? 'Teams' : network === 'email' ? 'Email' : network === 'discord' ? 'Discord' : network
+  const name = network === 'whatsapp' ? 'WhatsApp' : network === 'slack' ? 'Slack' : network === 'teams' ? 'Teams' : network === 'email' ? 'Email' : network === 'discord' ? 'Discord' : network === 'imessage' ? 'iMessage' : network === 'telegram' ? 'Telegram' : network
   return { code: 'not_set_up', message: `${name} bridging isn't set up yet.` }
 }

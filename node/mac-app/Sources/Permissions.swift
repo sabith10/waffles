@@ -81,9 +81,15 @@ enum Permissions {
     set { UserDefaults.standard.set(newValue, forKey: "waAccess.\(AppConfig.homeId)") }
   }
 
-  // Hold the node's first read of WhatsApp until the person has chosen?
+  // Had Full Disk Access, and it is gone: switched off, or an update changed who signs the app, which macOS
+  // takes for another app.
+  static func lostAccess(_ fullDiskAccess: Bool?) -> Bool { route == .fullDiskAccess && fullDiskAccess != true && choice == "fda" }
+
+  // Hold the node's reads of other apps until the person has let it? Without Full Disk Access the first read makes
+  // macOS ask, and the node waits inside that read, answering nobody and showing no chats, until somebody presses a
+  // button. That may be next morning, so our own window asks instead. ("ask", saved by an early release: they chose macOS's question.)
   static func shouldHold(fullDiskAccess: Bool?) -> Bool {
-    route == .fullDiskAccess && fullDiskAccess != true && choice == nil && whatsAppInstalled
+    route == .fullDiskAccess && fullDiskAccess != true && choice != "ask" && whatsAppInstalled
   }
 
   // `<app> --probe`: one line of JSON. The app runs itself this way, as a
@@ -269,6 +275,9 @@ final class PermissionController: NSObject, NSWindowDelegate {
     case .blocked:
       titleLabel?.stringValue = "Let Waffles read WhatsApp"
       bodyLabel?.stringValue = "WhatsApp keeps your chats on this Mac, and macOS didn't let Waffles read them. Switch Waffles on under Full Disk Access and it can, without being asked again.\n\nWaffles only reads WhatsApp: it never sends anything there."
+    case .choose where Permissions.lostAccess(fullDiskAccess):
+      titleLabel?.stringValue = "Let Waffles read your chats again"
+      bodyLabel?.stringValue = "macOS has switched off Waffles' Full Disk Access, which can happen after an update. The chats you already have are still here, but new messages from WhatsApp and your other apps won't come in until it's back on.\n\nYou should only need to do this once. Waffles only reads those apps: it never sends anything there."
     case .choose, .none:
       titleLabel?.stringValue = "One step to bring in WhatsApp"
       bodyLabel?.stringValue = "Waffles reads your WhatsApp chats from the WhatsApp app on this Mac, so your AI knows what's going on. Waffles only reads WhatsApp: it never sends anything there.\n\nThis version of macOS guards other apps' data: it asks before Waffles reads it, and asks again every time Waffles starts. Switch Waffles on under Full Disk Access once and it never asks."

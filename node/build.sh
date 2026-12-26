@@ -17,12 +17,14 @@
 set -eu
 cd "$(dirname "$0")"
 ONLY="${1:-all}"
+. ./telegram-app.sh
 bun install --frozen-lockfile >/dev/null 2>&1 || bun install >/dev/null
 mkdir -p dist
 for target in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
   case "$ONLY" in all | "${target%-*}") ;; *) continue ;; esac
   echo "building dist/waffles-$target"
-  bun build src/cli.ts --compile --minify --target="bun-$target" --outfile="dist/waffles-$target"
+  # shellcheck disable=SC2046
+  bun build src/cli.ts --compile --minify --target="bun-$target" --outfile="dist/waffles-$target" $(telegram_defines)
   # A Linux distro's own bun (Arch and its derivatives) links that distro's ICU, and --compile for this
   # machine's own target reuses it: the binary then fails on Ubuntu ("libicui18n.so.78").
   if ldd "dist/waffles-$target" 2>/dev/null | grep -q libicu; then
@@ -42,7 +44,8 @@ case "$ONLY" in all | linux)
 esac
 case "$ONLY" in all | windows)
   echo "building dist/waffles-windows-x64.exe"
-  bun build src/cli.ts --compile --minify --target=bun-windows-x64 --outfile=dist/waffles-windows-x64.exe
+  # shellcheck disable=SC2046
+  bun build src/cli.ts --compile --minify --target=bun-windows-x64 --outfile=dist/waffles-windows-x64.exe $(telegram_defines)
   VERSION="$(sed -n "s/^export const VERSION = '\(.*\)'.*/\1/p" src/node.ts)"
   # The build number (as the Mac's: the time, YYYYMMDDHHMM), in the setup and the manifest:
   # the tray app updates only to a higher one. Notes: up to three lines of win-app/release-notes.txt.
@@ -53,6 +56,9 @@ case "$ONLY" in all | windows)
   # and dist/Waffles-setup.exe. Needs the .NET SDK here, or on WAFFLES_WIN_BUILD_HOST (an ssh host
   # that has it; the sources and waffles.exe are copied there and the results back).
   APP=""
+  # The app's first-run screens, inside it (win-app/Waffles.csproj).
+  [ -f ../ui/dist/setup.html ] || { echo "ui/dist/setup.html is missing: build the UI first (cd ui && bun build.ts)" >&2; exit 1; }
+  cp ../ui/dist/setup.html win-app/setup.html
   rm -rf dist/win-app dist/waffles-windows-app.zip dist/Waffles-setup.exe
   if command -v dotnet >/dev/null 2>&1; then
     sh win-app/build.sh >/dev/null
@@ -61,7 +67,7 @@ case "$ONLY" in all | windows)
     ssh "$WAFFLES_WIN_BUILD_HOST" "rm -rf $R && mkdir -p $R/node/dist"
     COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude 'setup/bin' --exclude 'setup/obj' --exclude 'bin' --exclude 'obj' win-app | ssh "$WAFFLES_WIN_BUILD_HOST" "tar -xf - -C $R/node"
     scp -q dist/waffles-windows-x64.exe "$WAFFLES_WIN_BUILD_HOST:$R/node/dist/"
-    ssh "$WAFFLES_WIN_BUILD_HOST" "cd $R/node && WAFFLES_BUILD=$WAFFLES_BUILD sh win-app/build.sh >/dev/null && tar -cf - -C dist win-app Waffles-setup.exe" | tar -xf - -C dist
+    ssh "$WAFFLES_WIN_BUILD_HOST" "cd $R/node && WAFFLES_BUILD=$WAFFLES_BUILD WAFFLES_VERSION=$VERSION sh win-app/build.sh >/dev/null && tar -cf - -C dist win-app Waffles-setup.exe" | tar -xf - -C dist
     ssh "$WAFFLES_WIN_BUILD_HOST" "rm -rf $R"
   else
     echo "skipping the Windows tray app and setup: needs the .NET SDK (or WAFFLES_WIN_BUILD_HOST)"

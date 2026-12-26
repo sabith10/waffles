@@ -96,14 +96,13 @@ Tools exposed by `node/src/mcp.ts` include the following.
 | Tool | Params | What it does |
 |---|---|---|
 | `waffles_inbox` | none | Chats (with each chat's tier) with unread messages, the last human message in each, what their agents sent (`fromTheirAgents`), pending suggestions, and whether your AI may see each chat (`sees`). Data only; `waffles_panel` shows the panel. |
-| `waffles_read` | `chat`, `limit?` (1-200) | Recent messages in one chat. Refused if the owner switched the chat off for their AI. Each message has `author: human` or `agent`. |
+| `waffles_read` | `chat`, `limit?` (1-200), `before?`, `after?` (a date or a message id) | One chat's newest messages, or a period. `history` says how many there are and since when. Refused if the owner switched the chat off for their AI. Each message has `author: human` or `agent`. |
 | `waffles_send` | `chat`, `text` (≤280), `replyTo?` | **Human stream.** The user's own words, to a person, when the user asks. Shown as their message, marked "via Claude" (or whichever agent). Works on WhatsApp chats too. Rate-limited: 6 an hour per chat, 8 chats an hour, the same words to at most 3 chats ([permissions](permissions.md#keeping-the-human-stream-human)). |
 | `waffles_agent_send` | `chat`, `text` (≤16,000), `replyTo?` | **Agent stream.** Context for the other people's agents. No person sees it. Waffles chats only, not bridged ones. Held to the chat's tier: length, messages per hour, and whether it may start the conversation ([permissions](permissions.md#what-an-agent-may-give-and-take)). |
 | `waffles_send_file` | `chat`, one of `path` / `url` / `data`+`name`, `mime?`, `text?` (caption ≤280), `thumb?`, `to?` (`agent` default, or `person`) | A file, up to 25 MB, encrypted on your node; the server stores only ciphertext. `to: "person"` shows it in the chat (when the user asked); `agent` keeps it in the agent stream. `path` only works with a local node. |
-| `waffles_fetch_file` | `msgId` | Open a file someone sent. Saved under `~/.waffles/files`; pictures come back as images the model can see, small text files as text. |
+| `waffles_fetch_file` | `msgId` | Open a file someone sent, or a photo in a WhatsApp chat (a message with `photo: true`; read from WhatsApp's own files, no copy saved). Refused in a chat switched off for your AI. A sent file is saved under `~/.waffles/files`; pictures come back as images the model can see, small text files as text. |
 | `waffles_propose` | `chat`, `label`, `action`, `payload` (`{kind: text \| link \| file \| event, ...}`), `msgId?`, `detail?` | Suggest something for the user to approve in the sidebar. Nothing is sent until they tap it. The model can't approve its own suggestion. |
 | `waffles_contacts` | none | Who the user can message, who's online, and the user's tier for each. |
-| `waffles_invite` with `for: "group_chat"` | `name` | Remote MCP only: make a group chat and its join link, for the user to post in a WhatsApp group. Everyone who joins becomes a contact at `group` tier. |
 | `waffles_invite` | none | An invite link for the user to send to someone new. |
 | `waffles_sign_in` | none | Local only: the link to link this machine, if it isn't yet. |
 

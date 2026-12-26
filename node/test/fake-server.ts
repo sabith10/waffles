@@ -22,8 +22,6 @@ export function fakeServer() {
   const groups: { chat: string; title: string; members: string[] }[] = []
   const identities = new Map<string, unknown[]>() // userId → verified identities (the server's shape)
   const feedback: { userId: string; body: any }[] = []
-  // Tier suggestion requests, as sent. The real scoring is the server's; this answers with a fixed shape.
-  const suggests: any[] = []
   let n = 0
 
   const byToken = (req: Request) => {
@@ -77,11 +75,6 @@ export function fakeServer() {
       if (p === '/api/me') return json({ user: users.get(d.userId), devices: [...devices.values()].filter((x) => x.userId === d.userId).map(pub) })
       if (p === '/api/contacts') return json([...users.values()].filter((u) => u.id !== d.userId).map((user) => ({ user, relationship: { tier: tiers.get(`${d.userId}>${user.id}`) ?? "team" } /* the real server always sends one (users.ts tierOf) */, ...(identities.has(user.id) ? { identities: identities.get(user.id) } : {}) })))
       if (req.method === 'POST' && p === '/api/feedback') { const body = await req.json(); feedback.push({ userId: d.userId, body }); return json({ ok: true, id: `fb${feedback.length}`, to: 'Luqmaan (who makes Waffles)', note: 'Sent.' }) }
-      if (req.method === 'POST' && p === '/api/relationships/suggest') {
-        const b = await req.json(); suggests.push(b)
-        const scored = (tier: string) => ({ tier, confidence: 0.9, reasons: ['Fake reason one', 'Fake reason two'] })
-        return json({ people: b.people.map((x: any) => ({ ...(x.whatsapp || x.coMember ? { whatsapp: scored(x.coMember ? 'group' : 'close') } : {}), ...(x.email ? { email: scored('team') } : {}) })) })
-      }
       const rel = p.match(/^\/api\/relationships\/([^/]+)$/)
       if (req.method === 'PUT' && rel) {
         const { tier } = await req.json()
@@ -91,7 +84,7 @@ export function fakeServer() {
       if (p === '/api/groups') return json(groups.filter((g) => g.members.includes(d.userId)).map((g) => ({ id: g.chat.slice(4), url: '', ...g })))
       const m = p.match(/^\/api\/users\/([^/]+)\/devices$/)
       if (m) return json([...devices.values()].filter((x) => x.userId === decodeURIComponent(m[1])).map(pub))
-      if (req.method === 'POST' && p === '/api/invites') return json({ code: 'inv1', url: `${server.url}i/inv1` })
+      if (req.method === 'POST' && p === '/api/invites') { const b = await req.json().catch(() => ({})); return json({ code: 'inv1', url: `${server.url}i/inv1`, tier: b.tier ?? (b.kind === 'group' ? 'group' : 'team') }) }
       // Encrypted file contents (the real server's blob store, in memory).
       if (req.method === 'POST' && p === '/api/blobs') { const b = new Uint8Array(await req.arrayBuffer()); const id = `b${++n}`; blobs.set(id, b); return json({ id, size: b.length }) }
       const bl = p.match(/^\/api\/blobs\/([^/]+)$/)
@@ -141,7 +134,6 @@ export function fakeServer() {
     frames,
     identities,
     feedback,
-    suggests,
     mailbox,
     devices,
     // The next `waffles login` signs in as this person.

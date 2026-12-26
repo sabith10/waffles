@@ -97,18 +97,6 @@ test('events the sidebar does not draw (resync) still move the sequence on; edit
   expect(s.chats[1].unread.u_me).toBe(0)
 })
 
-test('desktop card: the account rides along, and a sync saying it is linked clears it', async () => {
-  const { normalize, reduce, normDesktop } = await import('../src/store.js')
-  const s = normalize({ seq: 1, me: { id: 'u1' }, chats: [], desktop: { download: 'https://w.example/download', account: 'a@example.com' } })
-  expect(s.desktop).toEqual({ download: 'https://w.example/download', account: 'a@example.com' })
-  expect(normDesktop({ download: 'x' })).toEqual({ download: 'x' })
-  expect(normDesktop({})).toBeNull()
-  reduce(s, { type: 'desktop', desktop: null })
-  expect(s.desktop).toBeNull()
-  reduce(s, { type: 'desktop', desktop: { download: 'y' } })
-  expect(s.desktop).toEqual({ download: 'y' })
-})
-
 test('every waiting suggestion on a message shows, each on its own; Not now on one leaves the others', async () => {
   const { assistsUnder } = await import('../src/store.js')
   const p = (id, startedAt, extra = {}) => ({ id, msgId: 'm1', startedAt, state: 'ready', proposal: { label: id, action: 'Send', payload: { kind: 'text', text: id } }, ...extra })

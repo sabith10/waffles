@@ -1,6 +1,6 @@
 // `waffles mcp` over stdio, as Claude Desktop runs it from the .mcpb: proxying
 // to a running node, running its own node in-process, signing in on first
-// run, and serving the same tools and sidebar resource as the remote MCP.
+// run, and serving the tools and the sidebar resource.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -23,7 +23,7 @@ const ALICE = { id: 'u_alice', name: 'Alice' }
 const BOB = { id: 'u_bob', name: 'Bob' }
 const CAROL = { id: 'u_carol', name: 'Carol' }
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts')
-const APP_ONLY = ['waffles_sync', 'waffles_messages', 'waffles_approve', 'waffles_dismiss', 'waffles_set_sees', 'waffles_react', 'waffles_mark_read', 'waffles_bridge', 'waffles_send_own', 'waffles_create_chat', 'waffles_send_file_own', 'waffles_file_data', 'waffles_set_tier', 'waffles_tier_suggestion', 'waffles_digest', 'waffles_agent_audit', 'waffles_agent_share']
+const APP_ONLY = ['waffles_sync', 'waffles_messages', 'waffles_approve', 'waffles_dismiss', 'waffles_set_sees', 'waffles_react', 'waffles_mark_read', 'waffles_bridge', 'waffles_send_own', 'waffles_create_chat', 'waffles_send_file_own', 'waffles_file_data', 'waffles_set_tier', 'waffles_digest', 'waffles_agent_audit', 'waffles_agent_share']
 const MODEL = ['waffles_panel', 'waffles_inbox', 'waffles_read', 'waffles_send', 'waffles_propose', 'waffles_sign_in', 'waffles_contacts', 'waffles_invite', 'waffles_send_file', 'waffles_fetch_file', 'waffles_agent_send', 'waffles_feedback', 'waffles_settings', 'waffles_free_busy']
 
 let fake: FakeServer
@@ -223,7 +223,7 @@ describe('waffles mcp', () => {
     expect(sc(sent).message).toMatchObject({ text: '👋', assistedBy: 'claude' })
 
     // The model's tools answer once, as JSON text; the sidebar's keep structuredContent too.
-    for (const [name, args] of [['waffles_inbox', {}], ['waffles_read', { chat }], ['waffles_contacts', {}], ['waffles_invite', {}], ['waffles_sign_in', {}]] as const) {
+    for (const [name, args] of [['waffles_inbox', {}], ['waffles_read', { chat }], ['waffles_contacts', {}], ['waffles_invite', { tier: 'team' }], ['waffles_sign_in', {}]] as const) {
       const r = await m.call(name, args)
       expect({ name, error: !!r.isError, structured: 'structuredContent' in r, texts: r.content.filter((c: any) => c.type === 'text').length }).toEqual({ name, error: false, structured: false, texts: 1 })
       expect(typeof JSON.parse(r.content[0].text)).toBe('object')
@@ -262,7 +262,7 @@ describe('waffles mcp', () => {
     expect(second.stderr()).not.toContain('in-process')
   }, 30000)
 
-  test('tools and the sidebar resource match the remote MCP: app-only visibility, mime and meta', async () => {
+  test('tools and the sidebar resource: app-only visibility, mime and meta', async () => {
     const home = await linked(BOB, 'bob-2')
     const m = await mcp(home, freePort())
     const { tools } = await m.client.listTools()
@@ -307,7 +307,7 @@ describe('waffles mcp', () => {
     await until(() => fake.pendingLogins > 0, 'a sign-in to start')
     const r = await m.call('waffles_inbox')
     expect(r.isError).toBe(true)
-    expect(r.content[0].text).toMatch(/^Not signed in yet — open http:\/\/\S+\/verify\/\S+ to link this Mac to Waffles\.$/)
+    expect(r.content[0].text).toMatch(/^Not signed in yet — open http:\/\/\S+\/verify\/\S+ to link this (Mac|computer) to Waffles\.$/)
     expect(r.structuredContent.error).toMatchObject({ code: 'not_signed_in' })
     const link = r.structuredContent.error.url
     for (const name of ['waffles_read', 'waffles_send', 'waffles_sync']) {

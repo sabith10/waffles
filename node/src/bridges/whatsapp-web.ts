@@ -8,8 +8,7 @@
 // rest (AES-CBC) with a key the browser derives and never writes to disk in
 // usable form.
 //
-// Unlike WhatsApp for Windows (./whatsapp-windows.ts, activity only), this
-// bridge reads the text. A small companion Firefox add-on captures the AES key
+// A small companion Firefox add-on captures the AES key
 // once from the owner's own signed-in session (it hooks Web Crypto in the page
 // and exports the derived key); the owner saves a capture file, which this
 // bridge imports once into bridges/whatsapp-web/key.json. From then on the
@@ -117,7 +116,7 @@ export class WhatsAppWebBridge implements Bridge {
     this.state = this.readState()
     this.key = this.readKey()
     this.st = {
-      network: 'whatsapp', mode: 'local', readOnly: true, activityOnly: false, note: WA_WEB_NOTE,
+      network: 'whatsapp', mode: 'local', readOnly: true, activityOnly: false, via: 'firefox', note: WA_WEB_NOTE,
       status: this.state.enabled ? 'linked' : 'unlinked', account: this.state.account ?? null, accountName: null, connected: false,
     }
   }
@@ -482,7 +481,7 @@ export class WhatsAppWebBridge implements Bridge {
       if (existsSync(drop)) this.importCapture(drop)
     }
     if (!this.key) {
-      const err = new BridgeError(NEEDS_KEY, 'WhatsApp Web text needs a one-time key capture. Load the Waffles add-on in Firefox, open web.whatsapp.com, save the capture file, then link with its path (or drop it at bridges/whatsapp-web/capture.json).')
+      const err = new BridgeError(NEEDS_KEY, `WhatsApp Web in Firefox was found, but its messages need a one-time key. With the Waffles add-on in Firefox, open web.whatsapp.com, copy the capture, save it as ${join(this.dir, 'capture.json')}, then try again.`)
       this.st = { ...this.st, error: { code: err.code, message: err.message }, waiting: 'not captured yet' }
       throw err
     }
@@ -495,6 +494,7 @@ export class WhatsAppWebBridge implements Bridge {
   async unlink() {
     await this.stop(); this.stopped = false
     rmSync(this.stateFile, { force: true })
+    rmSync(this.keyFile, { force: true }); this.key = null // the key goes with the link
     this.state = {}; this.saveState({ enabled: false })
     this.idb = null; this.chatsSent = false
     this.setStatus({ status: 'unlinked', account: null, connected: false, error: null, importing: null, reason: 'unlinked' })

@@ -17,6 +17,7 @@
 //   <app> --show-guide choose|blocked|every|files   the walk-through on screen, nothing else (files: the macOS 27 route)
 
 import AppKit
+import UniformTypeIdentifiers
 import SwiftUI
 
 if AppConfig.args.contains("--probe") {
@@ -181,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if !AppConfig.args.contains("--self-check") { Usage.capture(.launch) }
     node.start()
     updater.start()
-    // The strip beside WhatsApp, Slack and Discord (Overlay.swift): off unless the person turned it on.
+    // The overlay on WhatsApp, Slack, Discord and Teams (Overlay.swift): off unless the person turned it on.
     let o = OverlayController(node: node)
     o.wantsAccessibility = { [weak self] in self?.overlayPermission.show() }
     o.start()
@@ -241,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if main == nil {
       let m = MainWindowController()
       m.onResume = { [weak self] in self?.node.resume() }
+      m.onDesktop = { [weak self] in self?.fromPage($0) }
       m.onVisibility = { [weak self] visible in
         guard !visible else { self?.offerConnector(); return }
         // The note was in front of them: that was its one showing.
@@ -295,7 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   private var whatsappReading: Bool { (node.whatsapp?["status"] as? String) == "linked" }
 
   private func refresh() {
-    defer { offerConnector() }
+    defer { offerConnector(); main?.showDesktop(desktopState()) }
     if case .failed = updater.phase { main?.endUpdating() }
     main?.update(node: node)
     statusItem.button?.image = Brand.menuBarIcon(hollowDot: node.state != .running)
@@ -376,13 +378,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
   }
 
-  // Slack, Teams and email, once the person has connected them: a line for each
+  // Slack, Teams, email, iMessage and Telegram, once the person has connected them: a line for each
   // one that needs them (the node's `status` lists the bridges that are on).
   // Fine ones and off ones say nothing.
   private func otherSourceLines() -> [String] {
     guard let bridges = node.status?["bridges"] as? [String: Any] else { return [] }
     var out: [String] = []
-    for (key, name) in [("slack", "Slack"), ("teams", "Teams"), ("email", "Email")] {
+    for (key, name) in [("slack", "Slack"), ("teams", "Teams"), ("email", "Email"), ("imessage", "iMessage"), ("telegram", "Telegram")] {
       guard let b = bridges[key] as? [String: Any], (b["status"] as? String) == "linked" else { continue }
       let stalled = (b["stalled"] as? [String: Any])?["code"] as? String
       if let p = b["import"] as? [String: Any], let done = p["done"] as? Int, let total = p["total"] as? Int, total > 0, done < total {
@@ -431,6 +433,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     menu.addItem(.separator())
     add("Open Waffles", #selector(showWindow), key: "o")
+    // In December and January (node/src/wrapped.ts, inSeason).
+    if [12, 1].contains(Calendar(identifier: .gregorian).component(.month, from: Date())) { add("Your Year on WhatsApp…", #selector(showYear), enabled: node.state == .running) }
     if let a = agent, node.state == .running {
       let digest = a["digest"] as? Int ?? 0
       if digest > 0 { add("Your Agent Picked Up \(digest) Thing\(digest == 1 ? "" : "s")…", #selector(showWindow)) }
@@ -446,10 +450,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let more = NSMenu()
     more.autoenablesItems = false
     if node.state == .running, let name = node.user?["name"] as? String { add("Signed in as \(name)", nil, to: more) }
-    add("Start at Login", #selector(toggleLogin), on: FileManager.default.fileExists(atPath: AppConfig.servicePlist), to: more)
+    add("Start at Login", #selector(toggleLogin), on: startsAtLogin, to: more)
     add("Update Automatically", #selector(toggleAuto), on: updater.automatic, to: more)
     if let o = overlay {
-      add("Waffles Beside Chat Apps", #selector(toggleOverlay), on: o.setting.on, to: more)
+      add("Overlay", #selector(toggleOverlay), on: o.setting.on, to: more)
       if o.setting.on {
         for a in ChatApp.allCases {
           let i = add(a.name, #selector(toggleOverlayApp(_:)), on: o.setting.apps[a] == true, to: more)
@@ -482,6 +486,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     add("Quit Waffles", #selector(quit), key: "q")
   }
 
+  // ── The same things in the window (ui/src/desktop.js) ────────────────────
+
+  // The menu's settings and update line, for the page: its gear and its update bar.
+  private func desktopState() -> [String: Any] {
+    var update: [String: Any]
+    switch updater.phase {
+    case .idle: update = ["phase": "idle"]
+    case .checking: update = ["phase": "checking"]
+    case .upToDate: update = ["phase": "current"]
+    case .downloading(let v): update = ["phase": "downloading", "version": v]
+    case .ready(let v): update = ["phase": "ready", "version": v]
+    case .failed(let why): update = ["phase": "failed", "message": why]
+    }
+    if let u = UpdateNote.updatedLine { update["updated"] = updater.phase == .upToDate ? u.prefix(1).lowercased() + u.dropFirst() : u }
+
+    var switches: [[String: Any]] = []
+    if let a = agent, node.state == .running {
+      switches.append(["id": "agent", "label": "Always-on agent", "note": "Answers other people's agents while you're away", "on": a["on"] as? Bool == true])
+    }
+    if let o = overlay {
+      switches.append(["id": "overlay", "label": "Overlay", "on": o.setting.on])
+      if o.setting.on {
+        for a in ChatApp.allCases { switches.append(["id": "overlay:\(a.rawValue)", "label": a.name, "on": o.setting.apps[a] == true, "sub": true]) }
+      }
+    }
+    switches.append(["id": "autoUpdate", "label": "Update automatically", "on": updater.automatic])
+    switches.append(["id": "login", "label": "Start at login", "on": startsAtLogin])
+
+    var buttons: [[String: Any]] = []
+    if AppConfig.isDefaultHome { buttons.append(["id": "connect", "label": "Connect your AI…"]) }
+    buttons.append(["id": "permissions", "label": "Permissions & usage…"])
+    if !node.external, node.state == .running { buttons.append(["id": "pause", "label": "Pause Waffles"]) }
+    return ["version": AppConfig.version, "build": AppConfig.build, "update": update, "switches": switches, "buttons": buttons]
+  }
+
+  // A press in the page. Each switch says which way it should be, so a second press can't undo the first.
+  private func fromPage(_ m: [String: Any]) {
+    let id = m["id"] as? String ?? ""
+    switch m["op"] as? String {
+    case "set":
+      guard let on = m["on"] as? Bool else { return }
+      switch id {
+      case "agent": if (agent?["on"] as? Bool == true) != on { toggleAgent() }
+      case "overlay": if let o = overlay, o.setting.on != on { toggleOverlay() }
+      case "autoUpdate": if updater.automatic != on { updater.automatic = on }
+      case "login": if startsAtLogin != on { toggleLogin() }
+      default:
+        guard id.hasPrefix("overlay:"), let a = ChatApp(rawValue: String(id.dropFirst("overlay:".count))), let o = overlay else { return }
+        var s = o.setting
+        s.apps[a] = on
+        o.set(s)
+      }
+    case "picture": return takePicture(m)
+    case "do":
+      switch id {
+      case "install": installUpdate()
+      case "check": checkUpdate()
+      case "connect": showConnector()
+      case "permissions": showSetup()
+      case "pause": if node.state == .running, !node.external { node.pause() }
+      default: return
+      }
+    default: break // hello: the answer below
+    }
+    main?.showDesktop(desktopState())
+  }
+
   // About: the version and the build, and when (and from what) it last updated.
   @objc private func showAbout() {
     NSApp.activate(ignoringOtherApps: true)
@@ -490,6 +561,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       .version: "build \(AppConfig.build)",
       .credits: UpdateNote.aboutCredits(),
     ])
+  }
+
+  // The year on WhatsApp plays in our own window (ui/src/wrapped.js).
+  @objc private func showYear() {
+    showWindow()
+    main?.playYear()
+  }
+
+  // A card from it: onto the clipboard (and WhatsApp opened, to paste it in), or into a file the person picks.
+  private func takePicture(_ m: [String: Any]) {
+    guard let s = m["data"] as? String, let png = Data(base64Encoded: s), let image = NSImage(data: png) else { return }
+    if let id = m["id"] as? String, id == "copy" || id == "send" {
+      let b = NSPasteboard.general
+      b.clearContents()
+      let item = NSPasteboardItem()
+      item.setData(png, forType: .png)
+      if let t = image.tiffRepresentation { item.setData(t, forType: .tiff) }
+      b.writeObjects([item])
+      if id == "send", let url = URL(string: "whatsapp://send"), !NSWorkspace.shared.open(url), let w = main?.window {
+        let a = NSAlert()
+        a.messageText = "WhatsApp isn't on this Mac"
+        a.informativeText = "The picture is copied: paste it wherever you like."
+        a.beginSheetModal(for: w)
+      }
+      return
+    }
+    guard let w = main?.window, w.attachedSheet == nil else { return }
+    let p = NSSavePanel()
+    p.nameFieldStringValue = ((m["name"] as? String) ?? "waffles-wrapped") + ".png"
+    p.allowedContentTypes = [.png]
+    p.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+    p.beginSheetModal(for: w) { r in
+      guard r == .OK, let url = p.url else { return }
+      do { try png.write(to: url) } catch { NSAlert(error: error).beginSheetModal(for: w) }
+    }
   }
 
   @objc private func showPermission() { permissions.show() }
@@ -524,8 +630,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   // Start at login is the launchd agent `waffles service install` writes. From
   // here it only writes or removes the file (WAFFLES_SERVICE_QUIET): loading it
   // now would start a second copy of us, and unloading it would stop this one.
+  private var startsAtLogin: Bool { FileManager.default.fileExists(atPath: AppConfig.servicePlist) }
   @objc private func toggleLogin() {
-    let on = FileManager.default.fileExists(atPath: AppConfig.servicePlist)
+    let on = startsAtLogin
     let p = Process()
     p.executableURL = URL(fileURLWithPath: AppConfig.nodeBinary)
     p.arguments = ["service", on ? "uninstall" : "install"]

@@ -7,8 +7,7 @@
 // (b), "what's new" notes at a polite cadence and the receiving agent's
 // digest; the policy gate under a hostile message and a fully compromised
 // model; the turn token through the local API and the real agent MCP
-// server; budgets, quiet hours, per-person dials, the audit list, and the
-// tier cap from history-based suggestions.
+// server; budgets, quiet hours, per-person dials and the audit list.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -24,7 +23,6 @@ import { claudeArgs, scriptedHarness, type Script, type TurnRun } from '../src/a
 import { turnEnv } from '../src/agent/detect'
 import { figuresIn, inQuiet, mayReceive, promisesForOwner, saysWhatItLacks, unverifiedClaim, warrantsContext } from '../src/agent/rules'
 import { freeBusyText, parseIcs } from '../src/agent/calendar'
-import type { Tier } from '../src/policy'
 import { fakeServer, type FakeServer } from './fake-server'
 
 delete process.env.WAFFLES_SERVER
@@ -40,7 +38,6 @@ type Running = {
   rpc: (m: string, p?: Record<string, unknown>) => Promise<any>
   model: Script // what this node's "model" does in a turn; tests swap it
   runs: TurnRun[]
-  suggest: Record<string, Tier> // history-based tier suggestions, by user id
 }
 
 async function until<T>(fn: () => T | Promise<T>, what = 'condition', ms = 5000): Promise<NonNullable<T>> {
@@ -65,12 +62,12 @@ async function linkDevice(fake: FakeServer, user: { id: string; name: string }, 
 async function boot(fake: FakeServer, user: { id: string; name: string }): Promise<Running> {
   const home = await linkDevice(fake, user, user.name.split(' ')[0].toLowerCase())
   let base = ''
-  const r = { name: user.name, home, base: '', model: (() => {}) as Script, suggest: {} as Record<string, Tier> } as Running
+  const r = { name: user.name, home, base: '', model: (() => {}) as Script } as Running
   const harness = scriptedHarness((t) => r.model(t), (token, tool, args) => r.node.call('agent_tool', { turn: token, tool, args }))
   r.runs = harness.runs
   r.node = await startNode({
-    home, readingMs: 50, bridges: { whatsapp: false }, relationships: { whatsappDir: false },
-    agentRuntime: { harness, apiBase: () => base, debounceScale: 0, tickMs: 1e9, suggestTier: (id) => r.suggest[id] ?? null },
+    home, readingMs: 50, bridges: { whatsapp: false },
+    agentRuntime: { harness, apiBase: () => base, debounceScale: 0, tickMs: 1e9 },
   })
   r.api = startApi({ node: r.node, token: localToken(home), port: 0, home })
   base = r.base = `http://127.0.0.1:${r.api.port}`
@@ -584,27 +581,6 @@ describe('relationships as the comfort mechanism', () => {
     bob.model = nothing
   })
 
-  test('a contact the owner never placed starts where their own history suggests, until the owner chooses', async () => {
-    // Dan came in by invite (team), but Alice's WhatsApp history says acquaintance.
-    alice.suggest[DAN.id] = 'acquaintance'
-    let a = await alice.rpc('agent_audit', { user: DAN.id })
-    expect(a.tier).toBe('team')
-    expect(a.actsAs).toBe('acquaintance')
-    expect(a.why).toContain('acquaintance')
-    expect(a.mayShare).toEqual([])
-    const kinds: string[] = []
-    alice.model = async (t) => { kinds.push(t.kind) }
-    await dan.rpc('send', { chat: ALICE.id, text: 'want to grab lunch on monday?' })
-    await until(() => humanMsgs(alice, dmId(ALICE.id, DAN.id)).some((m) => m.text.includes('lunch')), 'the message')
-    await alice.node.agent.idle()
-    expect(kinds).toEqual([]) // an acquaintance gets nothing unprompted
-    await alice.rpc('set_tier', { user: DAN.id, tier: 'team' })
-    a = await alice.rpc('agent_audit', { user: DAN.id })
-    expect(a.actsAs).toBe('team')
-    expect(a.mayShare).toContain('Hiring a product designer for Waffles')
-    delete alice.suggest[DAN.id]
-    alice.model = nothing
-  })
 })
 
 describe('claims an agent cannot check (e2e-enrich bug 1)', () => {
@@ -720,12 +696,16 @@ describe('files and documents for the always-on agent (e2e-enrich bug 4)', () =>
 })
 
 describe('groups, conservatively (e2e-enrich bug 5)', () => {
+  // The day asked about is the day after tomorrow, by name: a weekday names today when today is that day,
+  // and a fixed "Thursday" failed every Thursday (after 11:00 the meeting is past; before, it was next week's).
+  const asked = new Date(); asked.setDate(asked.getDate() + 2)
+  const DAY = asked.toLocaleDateString('en-GB', { weekday: 'long' })
   test("in a group, members' always-on agents answer another member's question at the group's tier: free/busy for the day asked, nothing private; the asker's side settles it", async () => {
     const g = 'grp:launch'
     fake.setTier(BOB.id, CARA.id, 'group'); fake.setTier(CARA.id, BOB.id, 'group')
     fake.setGroup({ chat: g, title: 'Launch crew', members: [ALICE.id, BOB.id, CARA.id] })
     await until(async () => [alice, bob, cara].every((r) => r.node.store.chat(g)) && (await bob.rpc('contacts')).find((u: any) => u.id === CARA.id)?.tier === 'group', 'the group on every node')
-    const thu = new Date(); thu.setDate(thu.getDate() + ((4 - thu.getDay() + 7) % 7 || 7))
+    const thu = new Date(asked)
     const at = (d: Date, h: number) => { const x = new Date(d); x.setHours(h, 0, 0, 0); return x }
     const mon = new Date(thu); mon.setDate(mon.getDate() + 4)
     const bCal = join(bob.home, 'cal-g.ics'); writeFileSync(bCal, ics([[at(thu, 9), at(thu, 11)], [at(mon, 15), at(mon, 16)]]))
@@ -738,30 +718,30 @@ describe('groups, conservatively (e2e-enrich bug 5)', () => {
     bob.model = async (t) => {
       if (t.kind !== 'reply') return
       seen.bob = { prompt: t.prompt, tools: t.tools as string[], system: t.system }
-      await t.call('answer', { text: 'Bob is busy Thursday 09:00 to 11:00, free otherwise in working hours.' })
-      await t.call('propose', { label: 'Reply to the group', text: 'Thursday after 11 works for me' })
+      await t.call('answer', { text: `Bob is busy ${DAY} 09:00 to 11:00, free otherwise in working hours.` })
+      await t.call('propose', { label: 'Reply to the group', text: `${DAY} after 11 works for me` })
     }
     cara.model = async (t) => {
       if (t.kind !== 'reply') return
       seen.cara = { prompt: t.prompt, tools: t.tools as string[], system: t.system }
-      await t.call('answer', { text: "Cara's agent can't see Thursday." })
+      await t.call('answer', { text: `Cara's agent can't see ${DAY}.` })
     }
     let settled = ''
     alice.model = async (t) => {
-      if (t.kind === 'settle') { settled = t.prompt; await t.call('sorted', { line: 'Thursday after 11 works for Bob' }); await t.call('propose', { label: 'Reply', text: 'Thursday 13:00?' }) }
+      if (t.kind === 'settle') { settled = t.prompt; await t.call('sorted', { line: `${DAY} after 11 works for Bob` }); await t.call('propose', { label: 'Reply', text: `${DAY} 13:00?` }) }
       if (t.kind === 'reply' || t.kind === 'enrich') throw new Error(`Alice's agent should not take a ${t.kind} turn here`)
     }
-    await alice.rpc('send', { chat: g, text: 'can we do Thursday?' })
+    await alice.rpc('send', { chat: g, text: `can we do ${DAY}?` })
     // Alice's own AI asks the group's agents (a session sends no intent).
     // (No question mark: the e2e run's AI wrote "Please ask your person which Thursday times suit them.")
-    await alice.node.call('agent_send', { chat: g, text: 'Please tell me which Thursday times suit everyone.' }, { person: false })
+    await alice.node.call('agent_send', { chat: g, text: `Please tell me which ${DAY} times suit everyone.` }, { person: false })
     await until(() => seen.bob && seen.cara, 'both members answer', 8000)
     await until(() => settled, "Alice's side settles", 8000)
     await Promise.all(all().map((r) => r.node.agent.idle()))
     // What a group turn was shown: the group's tier, the day asked, the group only.
     expect(seen.bob.prompt).toContain('counts as group')
     expect(seen.bob.prompt).toMatch(/busy 09:00–11:00/)
-    expect(seen.bob.prompt).not.toMatch(/15:00–16:00/) // Monday: not asked about
+    expect(seen.bob.prompt).not.toMatch(/15:00–16:00/) // four days later: not asked about
     expect(seen.bob.prompt).not.toContain('£24') // the pair's DM
     expect(seen.bob.prompt).not.toContain('Secret board meeting')
     expect(seen.bob.tools).not.toContain('read_document')
@@ -780,7 +760,7 @@ describe('groups, conservatively (e2e-enrich bug 5)', () => {
   })
 
   test("the person's own AI gets the same free/busy as the always-on agent (waffles_free_busy)", async () => {
-    const r = await bob.node.call('free_busy', { day: 'thursday' }, { person: false }) as any
+    const r = await bob.node.call('free_busy', { day: DAY.toLowerCase() }, { person: false }) as any
     expect(r.freeBusy).toMatch(/busy 09:00–11:00/)
     expect(r.freeBusy).not.toContain('Secret')
     expect((await bob.node.call('free_busy', { days: 14 }, { person: false }) as any).freeBusy).toMatch(/15:00–16:00/)
@@ -843,9 +823,9 @@ describe('a suggestion shows where the person can see it', () => {
     await dan.rpc('agent_send', { chat: ALICE.id, text: 'Dan is free 12-2 Thursday.' })
     const ag = await until(() => agentMsgs(alice, chat).find((m) => m.text.startsWith('Dan is free')), 'the agent message')
     const a = await alice.node.call('propose', { chat: chat, label: 'Reply', action: 'Send', payload: { kind: 'text', text: '12:30?' } }, { person: false }) as any
-    expect(alice.node.store.assist(a.id).msgId).toBe(human.id)
+    expect(alice.node.store.assist(a.id)!.msgId).toBe(human.id)
     const b = await alice.node.call('propose', { chat: chat, msgId: ag.id, label: 'Reply', action: 'Send', payload: { kind: 'text', text: '13:00?' } }, { person: false }) as any
-    expect(alice.node.store.assist(b.id).msgId).toBe(human.id)
+    expect(alice.node.store.assist(b.id)!.msgId).toBe(human.id)
     await Promise.all(all().map((r) => r.node.agent.idle()))
   })
 })

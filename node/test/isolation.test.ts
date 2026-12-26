@@ -14,7 +14,9 @@ import { findSlackDesktop, slackDesktopDirs } from '../src/bridges/slack-desktop
 import { defaultSlackApi } from '../src/bridges/slack-api'
 import { discoverTeamsCaches, teamsAppInstalled } from '../src/bridges/teams-local'
 import { defaultWhatsAppDataDir } from '../src/bridges/whatsapp-local'
+import { defaultMessagesDir } from '../src/bridges/imessage-local'
 import { defaultWindowsStoreDir } from '../src/bridges/whatsapp-windows'
+import { defaultFirefoxWaStore } from '../src/lib/firefox-idb'
 import { findMacApp } from '../src/mac'
 import { wafflesHome } from '../src/paths'
 import { DEFAULT_SETTINGS } from '../src/agent/rules'
@@ -26,10 +28,12 @@ afterAll(() => { for (const h of homes) rmSync(h, { recursive: true, force: true
 const closed = (u: string) => new URL(u).host === '127.0.0.1:9'
 
 describe('test/setup.ts points every source away from real data', () => {
-  test('WhatsApp (Mac and Windows), Slack (desktop and API), Teams (cache and Graph), Apple Mail, Gmail', () => {
+  test('WhatsApp (Mac, Windows and Firefox), Slack (desktop and API), Teams (cache and Graph), Apple Mail, Gmail', () => {
     const t = tmpdir()
     expect(defaultWhatsAppDataDir().startsWith(t)).toBe(true)
     expect(defaultWindowsStoreDir().startsWith(t)).toBe(true)
+    expect(process.env.WAFFLES_FIREFOX_DIR!.startsWith(t)).toBe(true)
+    expect(defaultFirefoxWaStore()).toBeNull()
     expect(slackDesktopDirs()).toEqual([process.env.WAFFLES_SLACK_DESKTOP_DIR!])
     expect(process.env.WAFFLES_SLACK_DESKTOP_DIR!.startsWith(t)).toBe(true)
     expect(findSlackDesktop()).toBeNull()
@@ -40,6 +44,7 @@ describe('test/setup.ts points every source away from real data', () => {
     expect(closed(process.env.WAFFLES_TEAMS_GRAPH!)).toBe(true)
     expect(defaultMailDir().startsWith(t)).toBe(true)
     expect(process.env.WAFFLES_DISCORD_DIR!.startsWith(t)).toBe(true)
+    expect(defaultMessagesDir().startsWith(t)).toBe(true)
     expect(gmailClient()).toBeNull()
     for (const u of Object.values(gmailEndpoints())) expect(closed(u)).toBe(true)
   })
@@ -56,10 +61,10 @@ describe('test/setup.ts points every source away from real data', () => {
 })
 
 describe('nothing switches itself on but WhatsApp', () => {
-  test('Slack, Teams, Discord and email are there, unlinked, and read nothing until connected', async () => {
+  test('Slack, Teams, Discord, iMessage, Telegram and email are there, unlinked, and read nothing until connected', async () => {
     const home = tmpHome()
-    const bridges = createBridges({ home, whatsapp: false, email: { dataDir: join(home, 'no-mail') } })
-    expect([...bridges.keys()]).toEqual(['slack', 'teams', 'discord', 'email'])
+    const bridges = createBridges({ home, platform: 'darwin', whatsapp: false, email: { dataDir: join(home, 'no-mail') } })
+    expect([...bridges.keys()]).toEqual(['slack', 'teams', 'discord', 'imessage', 'telegram', 'email'])
     for (const b of bridges.values()) b.start?.()
     await Bun.sleep(50)
     for (const [n, b] of bridges) expect({ n, status: (await b.status()).status }).toEqual({ n, status: 'unlinked' })

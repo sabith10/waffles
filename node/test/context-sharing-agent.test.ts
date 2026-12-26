@@ -38,7 +38,7 @@ async function boot(fake: FakeServer, user: { id: string; name: string }): Promi
   let base = ''
   const r = { home, model: (() => {}) as Script } as Running
   const harness = scriptedHarness((t) => r.model(t), (token, tool, args) => r.node.call('agent_tool', { turn: token, tool, args }))
-  r.node = await startNode({ home, readingMs: 50, bridges: { whatsapp: false }, relationships: { whatsappDir: false }, agentRuntime: { harness, apiBase: () => base, debounceScale: 0, tickMs: 1e9, suggestTier: () => null } })
+  r.node = await startNode({ home, readingMs: 50, bridges: { whatsapp: false }, agentRuntime: { harness, apiBase: () => base, debounceScale: 0, tickMs: 1e9 } })
   r.api = startApi({ node: r.node, token: localToken(home), port: 0, home })
   base = `http://127.0.0.1:${r.api.port}`
   r.rpc = (m, p = {}) => r.node.call(m, p) as Promise<any>

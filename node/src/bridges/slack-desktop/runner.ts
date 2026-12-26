@@ -7,6 +7,7 @@
 // token route's (sl:<team>:<channel>:<ts>), so both can run and nothing comes
 // in twice.
 
+import { THIS } from '../../paths'
 import { messageText } from '../slack-text'
 import type { BridgeBatch, BridgedChatState, BridgedMessage, BridgedPerson } from '../types'
 import { blobFiles, readSlackDesktop, type DesktopChannel, type DesktopMessage, type DesktopState } from './reader'
@@ -216,8 +217,8 @@ export class DesktopRunner {
 function accessError(e: unknown, dir: string): Error {
   const err = e as NodeJS.ErrnoException
   if (err?.code === 'EPERM' || err?.code === 'EACCES') {
-    const hint = process.env.WAFFLES_APP ? 'Open System Settings › Privacy & Security › Full Disk Access and switch Waffles on, then try again.' : `Open System Settings › Privacy & Security › Full Disk Access and add ${process.execPath}, then try again.`
-    return Object.assign(new Error(`Waffles can't read the Slack app's files on this Mac (${dir}). ${hint}`), { code: 'slack_desktop_unreadable' })
+    const hint = process.platform !== 'darwin' ? 'Check that your account can open that folder, then try again.' : process.env.WAFFLES_APP ? 'Open System Settings › Privacy & Security › Full Disk Access and switch Waffles on, then try again.' : `Open System Settings › Privacy & Security › Full Disk Access and add ${process.execPath}, then try again.`
+    return Object.assign(new Error(`Waffles can't read the Slack app's files on ${THIS} (${dir}). ${hint}`), { code: 'slack_desktop_unreadable' })
   }
   if (err?.code === 'ENOENT') return Object.assign(new Error("The Slack app's data isn't on this computer any more (was Slack removed, or signed out?)."), { code: 'slack_desktop_gone' })
   return err instanceof Error ? err : new Error(String(e))

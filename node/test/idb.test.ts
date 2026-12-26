@@ -7,7 +7,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blobPath, decodeEnvelope, openIndexedDb, parseBlobList, readPrefix } from '../src/lib/indexeddb'
-import { LevelDbFolder, LevelDbFollower, newest, parseLog, parseTable } from '../src/lib/leveldb'
+import { LevelDbFolder, LevelDbFollower, LevelDbSeeker, newest, parseLog, parseTable } from '../src/lib/leveldb'
 import { snappyDecompress } from '../src/lib/snappy'
 import { deserializeV8 } from '../src/lib/v8'
 import { envelope, snappyLiterals, v8, writeIndexedDb, writeLog, writeTable } from './fixtures/idb-writer'
@@ -298,4 +298,26 @@ describe('indexeddb written by someone else', () => {
     const wrapped = vals(1, 'wrapped')
     expect(wrapped.s).toEqual({ compressed: 'ünïcödé ✓ 😀' })
   })
+})
+
+test('finding a few keys reads the same records as reading the folder', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'waffles-seek-'))
+  const enc = (s: string) => new TextEncoder().encode(s), dec = (b: Uint8Array) => new TextDecoder().decode(b)
+  const names = Array.from({ length: 40 }, (_, i) => `k${String(i).padStart(2, '0')}`)
+  const table = (file: string, keys: string[], seq: number) => writeTable(join(dir, file), keys.flatMap((k, i) => [{ key: enc(`${k}_b`), value: enc(`${file} ${k}`), seq: seq + i }, { key: enc(`${k}_c`), seq: seq + i, del: true }]), { perBlock: 3, snappy: seq > 100 })
+  table('000001.ldb', names, 1)
+  table('000002.ldb', names.filter((_, i) => i % 3 === 0), 200)
+  writeLog(join(dir, '000003.log'), [[{ key: enc('k07_b'), value: enc('newer'), seq: 500 }]])
+  const seeker = new LevelDbSeeker(dir)
+  const all = new LevelDbFolder(dir).read().records
+  const show = (rs: typeof all) => rs.map((r) => `${dec(r.key)} ${r.seq} ${r.live} ${dec(r.value)} ${r.file}`).sort()
+  for (const start of [...names, 'a', 'k', 'k071', 'z']) {
+    const inIt = (k: Uint8Array) => { const s = dec(k); return s.startsWith(`${start}_`) ? 0 : s < start ? -1 : 1 }
+    expect(show(seeker.find(inIt, () => true))).toEqual(show(all.filter((r) => inIt(r.key) === 0)))
+  }
+  // A new log entry is seen; a table compacted away is forgotten.
+  writeLog(join(dir, '000003.log'), [[{ key: enc('k07_b'), value: enc('newest'), seq: 501 }]])
+  rmSync(join(dir, '000001.ldb'))
+  const k07 = seeker.find((k) => (dec(k) === 'k07_b' ? 0 : dec(k) < 'k07_b' ? -1 : 1), () => true)
+  expect(k07.map((r) => dec(r.value))).toEqual(['newest'])
 })

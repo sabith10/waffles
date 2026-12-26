@@ -1,3 +1,2 @@
-Setting up on macOS 27: Waffles now shows up in Files & Folders, so you can switch on WhatsApp.
-Your AI looks in Waffles first when you ask about your messages.
-Fixed a crash on Mac when Waffles draws over your chat apps, often as a chat window changed size.
+New: Telegram. Press + and pick it, then scan the code with your phone to sign in.
+Nothing from Telegram comes in until you switch a chat on. Waffles only reads there: it never sends and never marks anything read.

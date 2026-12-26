@@ -1,6 +1,6 @@
 // The client-side state every adapter feeds: one normalised snapshot plus the
-// same event reducer the sim uses, with the few extra events the node sends.
-import { applyEvent, HARNESSES, BRIDGES } from '../../shared/sim.js'
+// same event reducer the node's events are written for, with the few extra events the node sends.
+import { applyEvent, HARNESSES, BRIDGES } from '../../shared/shapes.js'
 
 // Two streams: people see people's messages only. Agent-to-agent messages
 // (author: 'agent') are for agents; a person hears about them from their own agent.
@@ -49,16 +49,8 @@ export function normalize(snap) {
     // account with hundreds of chats): loaded when opened (loadChat).
     partial: { ...(s.partial || {}) },
     older: {},
-    // The remote MCP says when this person has no desktop app: { download, account }.
-    desktop: normDesktop(s.desktop),
   }
 }
-// { download, account? } or null. `account`: the email the desktop app must be signed in with.
-export function normDesktop(d) {
-  if (!d || typeof d !== 'object' || !d.download) return null
-  return { download: String(d.download), ...(d.account ? { account: String(d.account) } : {}) }
-}
-
 // A snapshot that replaces the state (a reload after a history import)
 // shouldn't throw away the messages already fetched for chats that were open.
 export function carryOver(prev, next) {
@@ -71,7 +63,6 @@ export function carryOver(prev, next) {
     if (prev.older?.[id]) next.older[id] = true
   }
   for (const [id, u] of Object.entries(prev.users || {})) if (!next.users[id]) next.users[id] = u
-  if (next.desktop === undefined) next.desktop = prev.desktop ?? null
   return next
 }
 
@@ -111,11 +102,6 @@ export function reduce(state, ev) {
   if (!ev || !state) return state
   if (ev.seq && ev.seq <= (state.seq || 0)) return state
   switch (ev.type) {
-    // Every sync from the remote MCP says whether the desktop app is still
-    // missing: linking a Mac clears the card in a panel that is already open.
-    case 'desktop':
-      state.desktop = normDesktop(ev.desktop)
-      return state
     case 'chat_update': {
       // A real DM replaces the draft the UI opened for that person.
       if (ev.chat?.kind === 'dm') state.chats = state.chats.filter((c) => !(c.draft && ev.chat.members?.includes(c.draftWith)))

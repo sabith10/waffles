@@ -8,7 +8,7 @@ test('the inbox on this computer claims questions about messages in the chat app
   expect(LOCAL_INBOX_DESCRIPTION).toContain('before a browser or WhatsApp Web')
   expect(LOCAL_INBOX_DESCRIPTION.length).toBeLessThan(600)
 })
-test('the shared description, which the remote MCP uses, claims none of them', () => {
+test('the base inbox description claims none of them', () => {
   expect(INBOX_DESCRIPTION).not.toMatch(/WhatsApp|Slack|Discord/)
 })
 test('settings says it holds no messages, and where they are', () => {

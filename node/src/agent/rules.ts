@@ -117,7 +117,7 @@ export const DEFAULT_SETTINGS: Settings = {
   contextSharing: 'off',
 }
 export const HARNESS_CHOICES = ['auto', 'claude', 'codex'] as const
-export const NETWORK_SOURCES = ['waffles', 'whatsapp', 'slack', 'teams', 'email', 'discord'] as const
+export const NETWORK_SOURCES = ['waffles', 'whatsapp', 'slack', 'teams', 'email', 'discord', 'imessage', 'telegram'] as const
 
 // How long to wait for a conversation to settle before taking a turn on it.
 export const DEBOUNCE_MS: Record<TurnKind, number> = { reply: 4000, enrich: 20000, settle: 6000, judge: 30000, refresh: 0 }

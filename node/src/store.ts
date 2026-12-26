@@ -1,6 +1,6 @@
 // The node's memory: one SQLite file (node.db).
 //
-// Rows hold the UI shapes from shared/sim.js as JSON, so a snapshot is just
+// Rows hold the UI shapes from shared/shapes.js as JSON, so a snapshot is just
 // "read them back": users, chats (with `sees` and `unread` inside), messages
 // and assists. `events` is the UI event log; its rowid is `seq`, which is
 // what `sync {since}` pages through. `devices` caches who can receive our
@@ -10,6 +10,10 @@ import { Database } from 'bun:sqlite'
 import { chmodSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ensureHome } from './paths'
+
+// A place in a chat: a message's time and row. Row 0 comes before every message of that time.
+export type Place = { ts: number; row: number }
+const asPlace = (at: number | Place): Place => (typeof at === 'number' ? { ts: at, row: 0 } : at)
 
 export type Json = Record<string, any>
 
@@ -59,7 +63,11 @@ export function openStore(home: string) {
     chatRows: db.query<{ json: string; last_ts: number }, []>('select json, last_ts from chats order by last_ts desc, id asc'),
     hasMsg: db.query<{ x: number }, [string]>('select 1 as x from messages where id = ?'),
     msgChat: db.query<{ chat_id: string }, [string]>('select chat_id from messages where id = ?'),
-    before: db.query<{ json: string }, [string, number, number]>('select json from (select json, ts from messages where chat_id = ? and ts < ? order by ts desc limit ?) order by ts asc'),
+    // A place in a chat is (ts, rowid): many messages can share one second, and a page may end among them.
+    before: db.query<{ json: string }, [string, number, number, number]>('select json from (select json, ts, rowid as r from messages where chat_id = ? and (ts, rowid) < (?, ?) order by ts desc, rowid desc limit ?) order by ts asc, r asc'),
+    after: db.query<{ json: string }, [string, number, number, number]>('select json from messages where chat_id = ? and (ts, rowid) > (?, ?) order by ts asc, rowid asc limit ?'),
+    place: db.query<{ ts: number; row: number }, [string]>('select ts, rowid as row from messages where id = ?'),
+    span: db.query<{ n: number; first: number | null; last: number | null }, [string, number]>('select count(*) as n, min(ts) as first, max(ts) as last from messages where chat_id = ? and ts >= ?'),
     countIn: db.query<{ n: number }, [string]>('select count(*) as n from messages where chat_id = ?'),
     countChats: db.query<{ n: number }, [string]>('select count(*) as n from chats where id like ?'),
     countMsgs: db.query<{ n: number }, [string]>('select count(*) as n from messages where chat_id like ?'),
@@ -76,7 +84,7 @@ export function openStore(home: string) {
     putChat: db.query('insert into chats (id, json, last_ts) values (?, ?, ?) on conflict(id) do update set json = excluded.json, last_ts = max(chats.last_ts, excluded.last_ts)'),
     msg: db.query<{ json: string }, [string]>('select json from messages where id = ?'),
     putMsg: db.query('insert into messages (id, chat_id, ts, json) values (?, ?, ?, ?) on conflict(id) do update set json = excluded.json'),
-    recent: db.query<{ json: string }, [string, number]>('select json from (select json, ts from messages where chat_id = ? order by ts desc limit ?) order by ts asc'),
+    recent: db.query<{ json: string }, [string, number]>('select json from (select json, ts, rowid as r from messages where chat_id = ? order by ts desc, rowid desc limit ?) order by ts asc, r asc'),
     assist: db.query<{ json: string }, [string]>('select json from assists where id = ?'),
     assists: db.query<{ json: string }, []>('select json from assists'),
     assistsFor: db.query<{ json: string }, [string]>('select json from assists where msg_id = ?'),
@@ -123,8 +131,13 @@ export function openStore(home: string) {
     hasMessage: (id: string): boolean => !!q.hasMsg.get(id),
     // Which chat a message is in, without reading the message.
     chatOfMessage: (id: string): string | undefined => q.msgChat.get(id)?.chat_id,
-    // The `limit` messages just older than `beforeTs`, oldest first.
-    messagesBefore: (chatId: string, beforeTs: number, limit = 100): Json[] => q.before.all(chatId, beforeTs, limit).map(parse),
+    // The `limit` messages just older than a place (a time, or `placeOf` a message), oldest first.
+    messagesBefore: (chatId: string, at: number | Place, limit = 100): Json[] => { const p = asPlace(at); return q.before.all(chatId, p.ts, p.row, limit).map(parse) },
+    // The `limit` messages from a time on, or just newer than a message, oldest first.
+    messagesAfter: (chatId: string, at: number | Place, limit = 100): Json[] => { const p = asPlace(at); return q.after.all(chatId, p.ts, p.row, limit).map(parse) },
+    placeOf: (id: string): Place | undefined => q.place.get(id) ?? undefined,
+    // How many messages a chat has since `from`, and when the first and last were.
+    span: (chatId: string, from = 0) => { const s = q.span.get(chatId, from); return { messages: s?.n ?? 0, first: s?.first ?? 0, last: s?.last ?? 0 } },
     countMessages: (chatId: string): number => q.countIn.get(chatId)?.n ?? 0,
     // How much a bridge has brought in: chats and messages whose ids start with `prefix` (e.g. "wa:").
     countsFor: (prefix: string) => ({ chats: q.countChats.get(`${prefix}%`)?.n ?? 0, messages: q.countMsgs.get(`${prefix}%`)?.n ?? 0 }),

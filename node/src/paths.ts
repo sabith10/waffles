@@ -113,6 +113,9 @@ export function localPort(env = process.env): number {
   return env.WAFFLES_PORT ? Number(env.WAFFLES_PORT) : DEFAULT_PORT
 }
 
+// This computer, in the words people use for it.
+export const THIS = process.platform === 'darwin' ? 'this Mac' : 'this computer'
+
 export function deviceName(): string {
-  return hostname().replace(/\.local$/, '') || 'Mac'
+  return hostname().replace(/\.local$/, '') || 'Computer'
 }

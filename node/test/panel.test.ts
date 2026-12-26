@@ -167,7 +167,13 @@ describe('the local API (any program on this computer has the token)', () => {
   test('an invite above the default tier needs the person; at it or below it does not', async () => {
     expect((await local('invite', { tier: 'close' })).error?.code).toBe('needs_person')
     expect((await local('invite', { tier: 'team' })).result?.url).toBeTruthy()
-    expect((await local('invite', {})).result?.url).toBeTruthy()
+    expect((await local('invite', { for: 'group' })).result?.relationship).toStartWith('Group')
+    // No level: nothing is assumed, and the agent is told to ask.
+    const none = await local('invite', {})
+    expect(none.error).toMatchObject({ code: 'choose_level', message: expect.stringContaining('Ask the user how they know this person') })
+    // The answer says how the two will be connected, for the agent to pass on.
+    expect((await local('invite', { tier: 'team' })).result?.relationship).toStartWith('Team (people you work or build with), on both sides.')
+    expect((await local('invite', { tier: 'acquaintance' })).result?.relationship).toContain('only answer each other')
     expect((await local('invite', { tier: 'close' }, await panelKey())).result?.url).toBeTruthy()
   })
 

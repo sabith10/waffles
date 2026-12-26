@@ -36,6 +36,7 @@ export function v8(value: unknown): Uint8Array {
         out.push(0x63, ...varint(bytes.length), ...bytes)
       }
     } else if (v instanceof Date) out.push(0x44, ...f64(v.getTime()))
+    else if (v instanceof Uint8Array) out.push(0x42, ...varint(v.length), ...v) // the bytes of an ArrayBuffer
     else if (Array.isArray(v)) { out.push(0x41, ...varint(v.length)); for (const x of v) w(x); out.push(0x24, 0, ...varint(v.length)) }
     else if (v instanceof Map) { out.push(0x3b); for (const [k, x] of v) { w(k); w(x) } out.push(0x3a, ...varint(v.size * 2)) }
     else if (typeof v === 'object') {
@@ -162,7 +163,7 @@ export type IdbStoreSpec = { name: string; records: IdbRec[] }
 export type IdbDbSpec = { id: number; name: string; stores: IdbStoreSpec[] }
 
 export const stringKey = (s: string) => Uint8Array.from([1, ...strWithLength(s)])
-const recordValue = (v: Uint8Array) => Uint8Array.from([...varint(1), ...v])
+export const recordValue = (v: Uint8Array) => Uint8Array.from([...varint(1), ...v])
 
 // The folder `<dir>` (and `<dir minus .leveldb>.blob` for blob values).
 // Metadata and the first version of each record go in a table; records with

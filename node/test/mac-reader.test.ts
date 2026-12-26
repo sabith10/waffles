@@ -15,7 +15,6 @@ import { createBridges } from '../src/bridges'
 import { WhatsAppLocalBridge } from '../src/bridges/whatsapp-local'
 import { APP_DOWN, openBackend } from '../src/mcp'
 import { findMacApp, macosMajor, otherAppsBlock, type MacApp } from '../src/mac'
-import { createRelationships } from '../src/relationships'
 import { localToken, saveApiPort } from '../src/paths'
 import { APP_EXECUTABLE } from '../src/identity'
 import { fakeWhatsApp } from './fake-wa-local'
@@ -99,11 +98,6 @@ describe('who may read other apps\' data', () => {
       // current() of a blocked bridge looks at nothing on disk.
       expect(b.current!()).toMatchObject({ status: 'unlinked', problem: 'wa_needs_app', available: false })
     })
-  })
-
-  test('relationships off says why', async () => {
-    const r = await createRelationships({ whatsappDir: false, unavailable: 'needs the app' }).forContact({ id: 'u1', name: 'Ana' })
-    expect(r).toMatchObject({ suggestion: null, why: 'unavailable', detail: 'needs the app' })
   })
 })
 

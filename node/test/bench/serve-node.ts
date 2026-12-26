@@ -22,7 +22,6 @@ const t0 = performance.now()
 node = await startNode({
   home, log, openUrl: () => {},
   bridges: { whatsapp: { mode: 'local', local: { dataDir: waDir, account: { jid, name: 'Bench Owner' }, send: false, pollMs: 500, historyDays: 0 } }, slack: false, teams: false, email: false } as any,
-  relationships: { whatsappDir: false },
   agentRuntime: { harness: () => null },
 })
 for (;;) {

@@ -3,6 +3,7 @@ node_modules/
 # build output
 node/dist/
 ui/dist/
+node/win-app/setup.html
 *.db
 # secrets
 .env

@@ -375,7 +375,7 @@ describe('unlinking and the node', () => {
     expect(r.b.current()).toMatchObject({ status: 'unlinked', account: null, reason: 'unlinked' })
   })
 
-  test('createBridges: Slack on by default, off for hosted nodes', () => {
+  test('createBridges: Slack on by default, off when asked', () => {
     const home = mkdtempSync(join(tmpdir(), 'waffles-slack-cb-'))
     expect(createBridges({ home, whatsapp: false }).has('slack')).toBe(true)
     expect(createBridges({ home, whatsapp: false, slack: false }).has('slack')).toBe(false)

@@ -10,7 +10,7 @@
 // thing, waited on, for `waffles login`.
 
 import { loadKeys, publicKeys } from './crypto'
-import { deviceName, loadConfig, saveConfig, type Config } from './paths'
+import { THIS, deviceName, loadConfig, saveConfig, type Config } from './paths'
 import { serverApi, ServerError } from './server-api'
 
 export type LoginOpts = {
@@ -80,7 +80,7 @@ export async function beginLogin(o: Omit<LoginOpts, 'openUrl' | 'say'>): Promise
       saveConfig(o.home, next)
       return next
     }
-    throw new Error('Timed out waiting for you to approve this Mac.')
+    throw new Error(`Timed out waiting for you to approve ${THIS}.`)
   })()
   done.catch(() => {}) // callers that don't wait shouldn't see an unhandled rejection
 

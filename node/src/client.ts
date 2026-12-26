@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connect } from 'node:net'
-import { apiInfo, apiPort, homeId, localPort, wafflesHome } from './paths'
+import { THIS, apiInfo, apiPort, homeId, localPort, wafflesHome } from './paths'
 
 export class LocalError extends Error {
   constructor(public code: string, message: string, public data?: Record<string, unknown>) {
@@ -70,7 +70,7 @@ export function localClient(opts: { home?: string; base?: string } = {}) {
 
   async function rpc<T = any>(method: string, params: Record<string, unknown> = {}, from: { person?: boolean } = {}): Promise<T> {
     const base = found || (found = (await locate())?.base ?? null)
-    const down = () => new LocalError('node_down', "Your Waffles node isn't running on this Mac.")
+    const down = () => new LocalError('node_down', `Your Waffles node isn't running on ${THIS}.`)
     if (!base) throw down()
     for (let attempt = 0; ; attempt++) {
       let res: Response

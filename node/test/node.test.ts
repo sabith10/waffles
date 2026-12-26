@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyEvent, createSim } from '../../shared/sim.js'
+import { applyEvent } from '../../shared/shapes.js'
+import { createSim } from '../../shared/sim.js'
 import { startApi } from '../src/api'
 import { login } from '../src/login'
 import { dmId, startNode, type WafflesNode } from '../src/node'
@@ -139,7 +140,7 @@ describe('messages, end to end', () => {
   })
 })
 
-describe('the UI shapes (shared/sim.js)', () => {
+describe('the UI shapes (shared/shapes.js)', () => {
   test('state has the sim snapshot shape, and sync events fold into it with applyEvent', async () => {
     const sim = createSim({ schedule: () => 0 }).snapshot('luqmaan')
     const s0 = await bob.rpc('state')
@@ -274,6 +275,8 @@ describe('the local API', () => {
     expect(no.status).toBe(401)
     const wrongHost = await fetch(`${alice.base}/health`, { headers: { host: 'evil.example' } })
     expect(wrongHost.status).toBe(421)
+    // What the Windows app reads before it installs an update by itself (win-app/Program.cs).
+    expect(await (await fetch(`${alice.base}/health`)).json()).toMatchObject({ ok: true, underWay: null })
     const ok = await fetch(`${alice.base}/rpc`, { method: 'POST', headers: { 'x-waffles-token': alice.token }, body: JSON.stringify({ method: 'status' }) })
     expect((await ok.json()).result.connected).toBe(true)
     const err = await fetch(`${alice.base}/rpc`, { method: 'POST', headers: { 'x-waffles-token': alice.token }, body: JSON.stringify({ method: 'read', params: { chat: 'nobody' } }) })

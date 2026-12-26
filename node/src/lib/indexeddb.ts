@@ -169,7 +169,9 @@ export function parseBlobList(b: Uint8Array): number[] {
 }
 
 // ── A database folder ────────────────────────────────────────────────────
-export type OpenOptions = { blobDir?: string; folder?: LevelDbFolder }
+export type OpenOptions = { blobDir?: string; folder?: LevelDbFolder; follower?: LevelDbFollower }
+
+const isMetadata = (k: Uint8Array) => { const p = readPrefix(k); return !!p && p.store === 0 && p.index === 0 }
 
 export class IndexedDb {
   private folder: LevelDbFolder // for stamp(): has anything been written?
@@ -187,7 +189,7 @@ export class IndexedDb {
   constructor(readonly dir: string, opts: OpenOptions = {}) {
     if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new IdbError(`idb: no LevelDB folder at ${dir}`)
     this.folder = opts.folder || new LevelDbFolder(dir)
-    this.follower = new LevelDbFollower(dir)
+    this.follower = opts.follower || new LevelDbFollower(dir)
     const sibling = dir.replace(/\.leveldb$/, '.blob')
     this.blobDir = opts.blobDir ?? (sibling !== dir && existsSync(sibling) ? sibling : null)
     this.readMetadata()
@@ -195,8 +197,7 @@ export class IndexedDb {
 
   private readMetadata() {
     this.stamp = this.folder.stamp()
-    const meta = (k: Uint8Array) => { const p = readPrefix(k); return !!p && p.store === 0 && p.index === 0 }
-    const { map, damage } = this.follower.latest(meta, 'meta')
+    const { map, damage } = this.follower.latest(isMetadata, 'meta')
     this.damage = damage
     this.dbs = []
     this.storeNames = new Map()
@@ -307,4 +308,11 @@ export function blobPath(blobDir: string, db: number, number: number): string {
 
 export function openIndexedDb(dir: string, opts: OpenOptions = {}): IndexedDb {
   return new IndexedDb(dir, opts)
+}
+// The same, pausing after each file: finding the databases reads every one of them.
+export async function openIndexedDbSlowly(dir: string, pause: () => Promise<void>): Promise<IndexedDb> {
+  if (!existsSync(dir)) return new IndexedDb(dir) // says what is wrong
+  const follower = new LevelDbFollower(dir)
+  await follower.latestSlowly(isMetadata, 'meta', pause)
+  return new IndexedDb(dir, { follower })
 }

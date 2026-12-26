@@ -9,11 +9,13 @@
 // IndexedDB. Discord (./discord-local.ts) reads the
 // Discord app's own HTTP cache, read-only. Email (./email.ts) reads mail apps' stores
 // the same way (Apple Mail first): every account, threads as chats, read-only.
+// iMessage (./imessage-local.ts) reads the Messages app's database on a Mac, read-only.
+// Telegram (./telegram.ts) signs in to the person's own account, read-only.
 // This file is the contract they all meet.
 
 import type { ChatInfo, SourceKind } from './choice'
 
-export type Network = 'whatsapp' | 'slack' | 'teams' | 'email' | 'discord'
+export type Network = 'whatsapp' | 'slack' | 'teams' | 'email' | 'discord' | 'imessage' | 'telegram'
 
 // One of the owner's own mail accounts, as an email bridge sees it.
 export type MailAccount = { id: string; address: string | null; addresses: string[]; kind: 'gmail' | 'exchange' | 'imap' | 'local'; on: boolean; messages?: number }
@@ -26,7 +28,8 @@ export type BridgeStatus = {
   // How this bridge connects. 'local' uses the app already on this computer.
   // 'app' (Slack): a Slack app the person created in their own workspace.
   // 'graph' (Teams): Microsoft Graph with the person's own sign-in.
-  mode?: 'local' | 'app' | 'graph'
+  // 'account' (Telegram): signed in to the person's own account, as one more device.
+  mode?: 'local' | 'app' | 'graph' | 'account'
   account?: string | null // e.g. the WhatsApp phone number, once linked
   accountName?: string | null // the name on that account, if known
   connected?: boolean // linked and online right now
@@ -52,7 +55,13 @@ export type BridgeStatus = {
   // Only who wrote, when and where: the words can't be read here (WhatsApp on
   // Windows encrypts them). Each message's text says what kind it is ("[Photo]").
   activityOnly?: boolean
+  needsConnect?: boolean // found here, but connecting is for the person to ask for (WhatsApp on Windows and ZapZap: it restarts their app)
+  photos?: boolean // pictures in these chats can be opened here (Bridge.photo)
+  via?: 'firefox' // WhatsApp: read from WhatsApp Web in Firefox, not from the WhatsApp app
   note?: string | null // a standing line about this bridge, for the status and the UI
+  // Telegram, while linking: the code to scan with the phone (it changes every half minute), as a link and as a picture.
+  qr?: { url: string; svg: string; expiresAt: number } | null
+  needsPassword?: boolean // Telegram: scanned; the account's two-step password is wanted next
   // Discord: what the app's cache holds, by kind of chat (counts only).
   cache?: { chats: number; messages: number; dms: number; groups: number; channels: number; named: number; fetchedAt: number | null }
 }
@@ -77,6 +86,8 @@ export type BridgedMessage = {
   attachment?: { type: 'link' | 'file' | 'event'; title: string; subtitle?: string; url?: string }
 }
 
+export type BridgedPhoto = { data: Uint8Array; mime: string; preview?: boolean }
+
 // What the network itself says about a chat: its own unread count (so a chat
 // read on the phone is read here too), and whether it is archived there.
 // `marked`: "marked as unread" there, with no unread messages (WhatsApp shows
@@ -98,6 +109,7 @@ export type BridgeBatch = {
   // node takes those as they are, and doesn't count arrivals itself.
   ownsUnread?: boolean
   updates?: BridgedMessage[] // messages handed over before whose words changed since (an edit, a caption that came later), or that had no words then
+  filled?: boolean // `updates` are words that could not be read before (a key that came later), not edits
   removed?: string[] // message ids that were deleted
   chats?: BridgedChatState[]
 }
@@ -120,7 +132,9 @@ export interface Bridge {
   // person is done there.
   //
   // Email: `accounts` picks which of the owner's mail accounts to read (all by default).
-  link(opts?: { token?: string; appToken?: string; team?: string; device?: boolean; channels?: boolean; accounts?: string[] }): Promise<{ url?: string; code?: string; expiresAt?: number; status?: string; account?: string | null; accountName?: string | null; warning?: string; manifestUrl?: string; steps?: string[]; team?: string; realtime?: boolean }>
+  //
+  // Telegram: answers {status:'linking', qr}; `password` is the account's two-step password, when asked for.
+  link(opts?: { token?: string; appToken?: string; team?: string; device?: boolean; channels?: boolean; accounts?: string[]; capture?: string; password?: string }): Promise<{ qr?: BridgeStatus['qr']; needsPassword?: boolean; url?: string; code?: string; expiresAt?: number; status?: string; account?: string | null; accountName?: string | null; warning?: string; manifestUrl?: string; steps?: string[]; team?: string; realtime?: boolean }>
   // `team` (Slack): only that workspace.
   unlink(opts?: { team?: string }): Promise<void>
   // Called for every inbound message; returns an unsubscribe function.
@@ -132,10 +146,12 @@ export interface Bridge {
   onStatus?(fn: (s: BridgeStatus) => void): () => void
   // Read history again, on purpose. Bounds default to the first import's.
   reimport?(opts?: { days?: number | null; perChat?: number | null; chats?: number | null }): Promise<{ total: number }>
-  // Personal (WhatsApp, Discord) or professional (Slack, Teams, email): how
+  // Personal (WhatsApp, Discord, iMessage) or professional (Slack, Teams, email): how
   // connecting it looks (./choice.ts). Personal shows what comes in, with
   // every chat switchable; professional connects silently.
   readonly source?: SourceKind
+  // Chosen chat by chat: nothing comes in until the person switches a chat on (./choice.ts).
+  readonly chatsOptIn?: boolean
   // Every chat the person can choose from, with what the picker shows.
   // Optional: the node learns chats from what passes through.
   chats?(): Promise<ChatInfo[]> | ChatInfo[]
@@ -143,6 +159,10 @@ export interface Bridge {
   setChatFilter?(keep: (chatId: string) => boolean): void
   // Bring these chats' history in (just connected again).
   importChats?(ids: string[]): Promise<{ total: number }>
+  // The picture in a message whose text starts with "[Photo]", read from the
+  // app's own files when someone looks at it; Waffles keeps no copy. Null when
+  // it isn't on this computer. `preview`: only the app's small, blurry copy is.
+  photo?(m: { id: string; chatId: string; ts: number }): Promise<BridgedPhoto | null>
   // Begin work if there is a session already; stop everything.
   start?(): void
   stop?(): Promise<void>

@@ -2,7 +2,6 @@
 // Nodes authenticate with `Authorization: Bearer <deviceToken>`.
 
 import type { User } from './paths'
-import type { SuggestRequest, SuggestResponse } from './relationships/wire'
 
 export type ServerDevice = { deviceId: string; boxPub: string; signPub: string; name?: string; lastSeen?: number | string }
 export type Contact = { user: User; relationship?: Record<string, unknown>; identities?: unknown[] }
@@ -65,9 +64,7 @@ export function serverApi(base: string, token?: string) {
       call<{ code: string; url: string; kind?: string; tier?: string; label?: string | null; expiresAt?: number; maxUses?: number | null }>('POST', '/api/invites', o),
     // Who people are on each channel (contacts only), and WhatsApp's reverse OTP.
     whatsappSelf: (phone: string) => call<{ ok: boolean }>('POST', '/api/identities/whatsapp/self', { phone }),
-    // Tier suggestions: counts and times in, a tier and reasons out (relationships/wire.ts).
-    suggestRelationships: (b: SuggestRequest) => call<SuggestResponse>('POST', '/api/relationships/suggest', b),
-    attestWhatsApp: (b: { code: string; phone?: string; hidden?: boolean; chat?: string; title?: string }) =>
+    attestWhatsApp: (b: { code: string; phone?: string; hidden?: boolean }) =>
       call<{ user: User; phone: string }>('POST', '/api/whatsapp/attest', b),
     setTier: (userId: string, tier: string) => call<{ tier: string }>('PUT', `/api/relationships/${encodeURIComponent(userId)}`, { tier }),
     groups: () => call<{ id: string; chat: string; title: string; url: string; members: string[] }[]>('GET', '/api/groups'),

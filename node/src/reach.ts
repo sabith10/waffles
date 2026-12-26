@@ -19,7 +19,7 @@ export type IdentityLike = { channel: string; handle?: string; display?: string;
 export type Compact = { channel: string; value: string; assurance?: string; username?: string }
 
 // One line, given once per answer (not per contact): which tool for which channel.
-export const CHANNELS_NOTE = 'Waffles holds the chats here and messages to their agents. For other channels use your own connector, if you have one, with the addresses given: email, your Gmail or Outlook connector; Slack, your Slack connector; Teams, your Microsoft 365 or Teams connector. WhatsApp and Discord chats the user connected on their computer are in the inbox, for reading. Contact anyone only when the user asks.'
+export const CHANNELS_NOTE = 'Waffles holds the chats here and messages to their agents. For other channels use your own connector, if you have one, with the addresses given: email, your Gmail or Outlook connector; Slack, your Slack connector; Teams, your Microsoft 365 or Teams connector. WhatsApp, iMessage, Discord and Telegram chats the user connected on their computer are in the inbox, for reading. Contact anyone only when the user asks.'
 
 export function compactIdentity(i: IdentityLike): Compact {
   const value = String(i.display || i.handle || '')

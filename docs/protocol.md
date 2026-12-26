@@ -3,7 +3,7 @@
 Three programs, one contract.
 
 - **server** handles sign-in, contacts, presence and sealed envelope delivery.
-- **node**: Bun, compiled to one binary, running on each person's Mac as a launchd agent. It holds that person's messages in local SQLite, their device keys and their bridges (WhatsApp first), and serves local clients.
+- **node**: Bun, compiled to one binary, running on each person's computer (Mac, Windows or Linux) and started at login. It holds that person's messages in local SQLite, their device keys and their bridges (WhatsApp first), and serves local clients.
 - **ui** is an HTML bundle served by the local node as an MCP App resource or a local page.
 
 ## Identity and keys
@@ -18,7 +18,6 @@ Three programs, one contract.
 ## Server HTTP API (JSON; `Authorization: Bearer <deviceToken>` for nodes, cookie for browsers)
 - `GET /api/me` → `{user, devices}`
 - `GET /api/contacts` → `[{user:{id,name,email,avatar}, relationship:{tier, relation, tags, notes}}]`
-- `POST /api/relationships/suggest` (device) `{at, whatsapp?: {weeks, contacts, history}, people: [{whatsapp?, coMember?, email?}]}` → `{people: [{whatsapp?, email?}]}`, each `{tier, confidence, reasons}`. Tier suggestions: counts and times about the people asked about, in an order that means nothing to the server; never names, numbers, ids, addresses or message text (`node/src/relationships/wire.ts`). Nothing is kept.
 - `PUT /api/relationships/:userId` `{tier?, relation?, tags?, notes?}`. This is the owner's private view of the relationship. `tier` is `close | team | group | acquaintance` (see `docs/permissions.md`); setting it stops automatic changes.
 - `GET /api/users/:id/devices` → `[{deviceId, boxPub, signPub, name, lastSeen}]`. Only for contacts.
 - `POST /api/invites` → `{code, url}`. `POST /api/invites/:code/accept`.
@@ -58,9 +57,9 @@ Locally the methods are `POST http://127.0.0.1:7790/rpc {method, params}` and `G
 | `react`, `mark_read` | as named |
 | `bridge` | `{op:'status'|'link'|'unlink', network:'whatsapp'|'slack'}`. `link` returns a QR code payload for WhatsApp |
 
-**UI data shapes** match `shared/sim.js` (chats with `transport`, messages, assists with `state/line/proposal/log`, `sees`) so the mockups' rendering carries over. Bridged chats carry `transport:'whatsapp'|'slack'` and the UI labels them unmistakably.
+**UI data shapes** match `shared/shapes.js` (chats with `transport`, messages, assists with `state/line/proposal/log`, `sees`) so the mockups' rendering carries over. Bridged chats carry `transport:'whatsapp'|'slack'` and the UI labels them unmistakably.
 
 ## Ports and paths
 - node local API: `127.0.0.1:7790`, or the next free port when something else holds it; the node writes the port it took to `~/.waffles/api.json`, and `/health` answers `{app:'Waffles', …}` so clients don't mistake another program for it
 - node data: `~/.waffles/` (`keys.json`, `node.db`, `local-token`, `bridges/`)
-- install: **Add to Claude** on https://waffles.to downloads `Waffles.mcpb`; Claude Desktop installs it in one click and runs `waffles mcp`, which hosts the node in-process (or shares a running one) and opens sign-in on first run. An optional setting keeps it running via launchd when Claude is closed. (`curl -fsSL https://waffles.to/install.sh | sh` still works for developers.)
+- install: the desktop app from https://waffles.to/download, then `waffles mcp` as a local server in the person's AI app (https://waffles.to/add). It uses the running node, or hosts one in-process.

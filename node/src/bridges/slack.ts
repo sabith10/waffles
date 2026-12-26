@@ -38,7 +38,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { writePrivate } from '../paths'
+import { THIS, writePrivate } from '../paths'
 import { openSocket, SlackApi, SlackError, type SocketEnvelope } from './slack-api'
 import { slackCreateAppUrl, SLACK_STEPS, SLACK_USER_SCOPES } from './slack-manifest'
 import { messageText, redactTokens, type Names } from './slack-text'
@@ -269,7 +269,7 @@ export class SlackBridge implements Bridge {
     let stalled: BridgeStatus['stalled'] = down ? { code: 'slack_reconnecting', message: `Waffles lost its live connection to Slack (${down.team.name}) and is reconnecting. New messages still come in, a little later.` } : null
     // Only the desktop cache, and the Slack app is closed: nothing new can arrive.
     const desktopOnly = this.desktopOn && this.desktopRunner().teams().some((w) => !this.tokens[w.team])
-    if (!stalled && desktopOnly && this.appRunning() === false) stalled = { code: 'slack_app_closed', message: "Slack isn't open on this Mac, so new Slack messages aren't coming in. Open Slack and they'll catch up (it saves new messages every few minutes)." }
+    if (!stalled && desktopOnly && this.appRunning() === false) stalled = { code: 'slack_app_closed', message: `Slack isn't open on ${THIS}, so new Slack messages aren't coming in. Open Slack and they'll catch up (it saves new messages every few minutes).` }
     const dErr = this.desktopOn ? this.desktop?.error ?? null : null
     this.setStatus({ connected: rs.some((r) => r.ok) || (!!this.desktopOn && !dErr), error: err || dErr, stalled, account: this.accountLine() }, force)
   }
@@ -409,7 +409,7 @@ export class SlackBridge implements Bridge {
       states = readSlackDesktop(dir).states
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code
-      if (code === 'EPERM' || code === 'EACCES') throw new BridgeError('slack_desktop_unreadable', `Waffles can't read the Slack app's files on this Mac (${dir}). Open System Settings › Privacy & Security › Full Disk Access and switch Waffles on${inContainer(dir) ? ' (Slack from the App Store keeps its files in a protected folder)' : ''}, then try again.`)
+      if (code === 'EPERM' || code === 'EACCES') throw new BridgeError('slack_desktop_unreadable', `Waffles can't read the Slack app's files on ${THIS} (${dir}). ${process.platform !== 'darwin' ? 'Check that your account can open that folder' : `Open System Settings › Privacy & Security › Full Disk Access and switch Waffles on${inContainer(dir) ? ' (Slack from the App Store keeps its files in a protected folder)' : ''}`}, then try again.`)
       throw new BridgeError('slack_desktop_unreadable', `Waffles couldn't read the Slack app's saved messages (${(e as Error).message}).`)
     }
     if (!states.length) {

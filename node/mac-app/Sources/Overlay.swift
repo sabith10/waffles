@@ -350,6 +350,9 @@ final class OverlayController {
   }
 
   func start() {
+    // An overlay that was working before the update asks for its permission again; otherwise it waits to be turned on.
+    // (A moment later, so the main window doesn't open over it.)
+    if StaleAccessibility.clear() && setting.on { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.wantsAccessibility?() } }
     AppConfig.log("overlay: \(setting.on ? "on" : "off"), style \(setting.style.rawValue), tint \(setting.tint.rawValue); Accessibility \(trusted ? "on" : "off") (AXIsProcessTrusted); colours from \(CGPreflightScreenCaptureAccess() ? "the app (screen capture allowed)" : "the system setting (no screen capture)")")
     let ws = NSWorkspace.shared.notificationCenter
     for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didTerminateApplicationNotification, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification] {

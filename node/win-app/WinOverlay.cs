@@ -181,7 +181,7 @@ namespace Waffles {
       finally { fetching = false; }
     }
 
-    static void Log(string m) { try { File.AppendAllText(Path.Combine(Config.Home, "app.log"), DateTime.Now.ToString("s") + " " + m + "\r\n"); } catch { } }
+    static void Log(string m) => AppLog.Write(m);
 
     // ── Drawing ──
     void Draw() {

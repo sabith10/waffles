@@ -71,9 +71,10 @@ function seed(wa: FakeWhatsApp) {
 
 describe('which bridge runs', () => {
   test('a Mac gets the local bridge; elsewhere none (no linked device)', () => {
-    expect(whatsappMode({}, {}, 'darwin')).toBe('local')
-    expect(whatsappMode({}, {}, 'linux')).toBeNull()
-    expect(whatsappMode({}, { WAFFLES_WA_MODE: 'device' }, 'linux')).toBeNull()
+    const noFirefox = { WAFFLES_FIREFOX_DIR: process.env.WAFFLES_FIREFOX_DIR, WAFFLES_ZAPZAP_DIR: process.env.WAFFLES_ZAPZAP_DIR } // never the real profiles
+    expect(whatsappMode({}, noFirefox, 'darwin')).toBe('local')
+    expect(whatsappMode({}, noFirefox, 'linux')).toBeNull()
+    expect(whatsappMode({}, { ...noFirefox, WAFFLES_WA_MODE: 'device' }, 'linux')).toBeNull()
     expect(createBridges({ home: '/nonexistent', platform: 'linux', whatsapp: {} }).has('whatsapp')).toBe(false)
     expect(whatsappMode({ mode: 'local' }, {}, 'linux')).toBe('local')
     expect(whatsappMode({ local: {} }, {}, 'linux')).toBe('local')
@@ -289,6 +290,55 @@ describe('through the node', () => {
     await until(async () => (await rpc('state')).messages[`wa:${MUM}`].some((m: any) => m.text === 'seen already'), 'the message')
     await Bun.sleep(100)
     expect(chatOf(await rpc('state'), `wa:${MUM}`).unread.u_alice).toBe(0)
+  })
+
+  test('a photo opens from WhatsApp\'s own files, for the person and for an agent that can see the chat', async () => {
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])
+    const SMALL = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9])
+    const folder = join(wa.dir, 'Message', 'Media', MUM, 'a', 'b')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'x.thumb'), SMALL)
+    writeFileSync(join(wa.dir, 'secret.jpg'), JPEG)
+    writeFileSync(join(folder, 'page.jpg'), '<html>')
+    const rel = `Media/${MUM}/a/b`
+    expect((await rpc('state')).bridges.whatsapp.photos).toBe(true)
+
+    const id = wa.message(MUM, null, { type: 1, caption: 'the dog' })
+    const words = wa.message(MUM, '[Photo] typed by hand', {})
+    const msgId = `wa:${id}`
+    await until(async () => (await rpc('state')).messages[`wa:${MUM}`].some((m: any) => m.id === `wa:${words}`), 'the messages')
+    const open = (m = msgId) => node.call('fetch_file', { msgId: m }) as Promise<any>
+    const asAgent = () => node.call('waffles_fetch_file', { msgId }, { person: false }) as Promise<any>
+
+    // Nothing on this Mac yet; then WhatsApp's small preview; then the photo.
+    await expect(open()).rejects.toMatchObject({ code: 'no_photo' })
+    wa.media(id, { thumb: `${rel}/x.thumb` })
+    expect(await open()).toMatchObject({ mime: 'image/jpeg', preview: true, data: SMALL.toString('base64') })
+    wa.media(id, { thumb: `${rel}/x.thumb`, file: `${rel}/x.jpg` })
+    expect(await open()).toMatchObject({ preview: true }) // named in the database, not downloaded yet
+    writeFileSync(join(folder, 'x.jpg'), JPEG)
+    const full = await open()
+    expect(full).toMatchObject({ mime: 'image/jpeg', size: JPEG.length, data: JPEG.toString('base64') })
+    expect(full.name).toMatch(/^WhatsApp photo \d{4}-\d\d-\d\d\.jpg$/)
+    expect(full.preview).toBeUndefined()
+    expect(full.path).toBeUndefined() // no copy is kept
+    // WhatsApp's folder for media is the only place read, and only pictures come out of it.
+    for (const file of ['../secret.jpg', join(wa.dir, 'secret.jpg'), `${rel}/page.jpg`]) {
+      wa.media(id, { file })
+      await expect(open()).rejects.toMatchObject({ code: 'no_photo' })
+    }
+    wa.media(id, { file: `${rel}/x.jpg` })
+    // Words that only look like a photo have none.
+    await expect(open(`wa:${words}`)).rejects.toMatchObject({ code: 'no_photo' })
+
+    // An agent: told there is a photo, may open it, and not once the chat is hidden from it.
+    const read = (await node.call('read', { chat: `wa:${MUM}` })) as any
+    expect(read.messages.find((m: any) => m.id === msgId)).toMatchObject({ text: '[Photo] the dog', photo: true })
+    expect(await asAgent()).toMatchObject({ data: JPEG.toString('base64') })
+    await rpc('set_sees', { chat: `wa:${MUM}`, on: false })
+    await expect(asAgent()).rejects.toMatchObject({ code: 'sees_off' })
+    expect(await open()).toMatchObject({ size: JPEG.length }) // the person still can
+    await rpc('set_sees', { chat: `wa:${MUM}`, on: true })
   })
 
   test('edits, deletes and late captions reach the copy here', async () => {
@@ -675,6 +725,27 @@ describe('nothing is lost, skipped or imported twice', () => {
     await until(() => !b.current().stalled, 'a write ends the silence')
     expect(b.current().lastChangeAt).toBeGreaterThan(Date.now() - 5000)
     await b.stop()
+  })
+
+  test('connecting opens WhatsApp if it is closed, and leaves an open one alone', async () => {
+    let open: boolean | null = false
+    const opened: boolean[] = []
+    const b = make(fresh(), { appRunning: () => open, openApp: (front: boolean) => { opened.push(front); open = true } })
+    await b.link()
+    expect(opened).toEqual([false]) // behind what the person is doing
+    await b.link()
+    expect(opened).toEqual([false])
+    open = false
+    await b.link() // pressed again while connected
+    expect(opened).toEqual([false, false])
+    await b.stop()
+    // Never signed in on: in front, to sign in.
+    const dir = join(fresh(), 'wa')
+    mkdirSync(dir, { recursive: true })
+    open = false
+    const c = new WhatsAppLocalBridge({ home: fresh(), dataDir: dir, account: { jid: ME }, appRunning: () => open, openApp: (front: boolean) => { opened.push(front) } })
+    await expect(c.link()).rejects.toMatchObject({ code: 'wa_not_signed_in' })
+    expect(opened).toEqual([false, false, true])
   })
 
   test('a database that cannot be read says exactly which program to let in', async () => {

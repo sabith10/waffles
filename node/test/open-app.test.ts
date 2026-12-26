@@ -1,4 +1,4 @@
-// Opening your chats brings Waffles.app forward: `waffles open`, and
+// Opening your chats brings the Waffles app forward: `waffles open`, and
 // waffles_panel in an app that draws no panel. Never the real app: a script
 // stands in for /usr/bin/open (WAFFLES_MAC_OPEN) and writes down what it got.
 import { describe, expect, test } from 'bun:test'
@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/client'
 import { InMemoryTransport } from '@modelcontextprotocol/server'
 import { APP_EXECUTABLE } from '../src/identity'
 import { createMcpServer } from '../src/mcp'
+import { installedApp } from '../src/show-app'
 
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'waffles-open-'))
@@ -37,6 +38,38 @@ describe.skipIf(process.platform !== 'darwin')('waffles open', () => {
     w.run([], { WAFFLES_HOME: join(w.dir, 'other') })
     w.run([], { WAFFLES_MAC_APP: 'none' })
     expect(w.opened()).toBe('')
+  })
+})
+
+describe('the app on Windows and Linux', () => {
+  const home = () => { const h = mkdtempSync(join(tmpdir(), 'waffles-open-')); mkdirSync(join(h, 'bin')); return h }
+  test('is found in this home, and only where there is a screen', () => {
+    const h = home()
+    const linux = { platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-0' } }
+    const windows = { platform: 'win32', env: {}, execPath: join(h, 'elsewhere', 'bun.exe') }
+    expect(installedApp(h, linux)).toBeNull()
+    expect(installedApp(h, windows)).toBeNull()
+    writeFileSync(join(h, 'bin', 'waffles-app'), '')
+    writeFileSync(join(h, 'bin', 'WafflesApp.exe'), '')
+    expect(installedApp(h, linux)).toBe(join(h, 'bin', 'waffles-app'))
+    expect(installedApp(h, { platform: 'linux', env: {} })).toBeNull() // over SSH
+    expect(installedApp(h, windows)).toBe(join(h, 'bin', 'WafflesApp.exe'))
+  })
+  test.skipIf(process.platform !== 'linux')('waffles open starts it for this home; a failed start or --browser does not count', () => {
+    const h = home()
+    const app = join(h, 'bin', 'waffles-app')
+    const got = join(h, 'opened')
+    const install = (code: number) => { writeFileSync(app, `#!/bin/sh\necho "$WAFFLES_HOME" >> "${got}"\nexit ${code}\n`); chmodSync(app, 0o755) }
+    const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, '..', 'src', 'cli.ts'), 'open', ...args], {
+      env: { ...(process.env as Record<string, string>), HOME: h, WAFFLES_HOME: h, WAFFLES_PORT: '1', DISPLAY: ':99' },
+    }).stdout.toString()
+    install(0)
+    expect(run('--browser')).not.toContain('Opened Waffles.')
+    expect(existsSync(got)).toBe(false)
+    expect(run()).toContain('Opened Waffles.')
+    expect(readFileSync(got, 'utf8').trim()).toBe(h)
+    install(1)
+    expect(run()).not.toContain('Opened Waffles.')
   })
 })
 

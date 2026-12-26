@@ -21,7 +21,8 @@ decisions are in the design notes (not published).
 
 ## Tiers
 
-Every contact has a tier: your private view of them. They never see it, and
+Every contact has a tier: your private view of them. An invite says which one
+you'll both start at, before it's accepted. After that they never see it, and
 it's per direction (Ana can have Ben as `close` while Ben has Ana as `team`).
 
 | Tier | Who | Set automatically when |

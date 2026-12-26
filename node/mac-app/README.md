@@ -22,6 +22,9 @@ Waffles.app/Contents/
   the same sidebar Claude shows, in its full layout: chat list beside the open
   chat) in a web view under a transparent title bar. Links to anywhere else
   open in the browser. Closing the window leaves the app in the menu bar.
+  The gear beside New chat has the menu's settings and Check for updates, and a
+  bar over the chat list offers **Restart to update** when an update is ready
+  (`ui/src/desktop.js`; the app answers it in `main.swift`, `fromPage`).
 - **A menu-bar item.** Who is signed in, connected or not, what WhatsApp is
   doing; Open Waffles, Pause / Resume, Start at Login, updates, Quit.
 - **The one reader of WhatsApp.** Only its node reads WhatsApp's files; every
@@ -48,6 +51,7 @@ gives, in `node/dist/`:
 ```
 mac-app/arm64/Waffles.app      mac-app/x64/Waffles.app
 Waffles-darwin-arm64.zip       Waffles-darwin-x64.zip      (about 23 and 26 MB)
+Waffles-mac.zip                both chips: the website's download
 waffles-macos.json             version, build number, sizes and SHA-256s
 ```
 
@@ -101,12 +105,19 @@ certificate. Apps signed before can't take it as an update; people reinstall,
 and it is published under its own manifest, `waffles-macos.json`, while
 `waffles-mac.json` stays frozen for the old apps.
 
-**Moving to a Developer ID later** changes the identity once more. To let installed
-apps follow, ship one last build signed the old way with
-`WAFFLES_NEXT_SIGNER='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"'`:
-the updater accepts an update that satisfies either its own requirement or
-that one. Then build with `WAFFLES_SIGN_ID`. People will have to switch Full Disk
-Access on once more (new identity), and never again.
+**The Developer ID.** Every published copy after build 202612242157 is signed with our Developer ID and notarized
+(`WAFFLES_SIGN_ID`, `WAFFLES_NOTARY_PROFILE`), the per-chip zips and the website's download alike; the self-signed
+certificate is for local builds. How installed apps follow:
+
+- Self-signed 0.2.2 to 0.2.5 name the Developer ID as their next signer (`WAFFLES_NEXT_SIGNER`, Info.plist
+  `WafflesNextSigner`) and take the update. To macOS it is a new app: Full Disk Access goes off, and Accessibility
+  still shows on but does nothing, even switched off and on. The app removes that entry on its first start under a new
+  signer (`StaleAccessibility`) and, if the overlay was on, asks for it again.
+- The website's copies since 0.2.2 have the Developer ID already: nothing changes for them.
+- Older apps know no next signer, so the server offers them 0.2.5 first. A minute later that one updates itself.
+
+To change signer again, publish at least one build signed the old way that names the next one: its designated
+requirement, as `codesign -d -r-` prints it. build.sh refuses one that doesn't parse.
 
 ## Permissions
 
@@ -184,7 +195,7 @@ with a failure status (the agent restarts it), otherwise, and always into a
 new identity (the agent still names the old executable), with `open`.
 
 With **Update Automatically** on (the default) that happens while the window
-is closed; otherwise the menu says **Restart to Update**. If the app's folder
+is closed; otherwise the menu and the window say **Restart to Update**. If the app's folder
 can't be written the menu says to run the install line again, which always
 works. `kill -USR1 <pid>` makes it look and install now.
 

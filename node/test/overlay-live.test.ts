@@ -62,7 +62,7 @@ async function boot(user: typeof MATT, myWa: string, theirWa: string, theirName:
   const s = { user, home, wa, model: (() => {}) as Script, states: [], views: [], header: `\u200e${theirName}` } as unknown as Side
   let base = ''
   const harness = scriptedHarness((t) => s.model(t), (tok, tool, args) => s.node.call('agent_tool', { turn: tok, tool, args }))
-  s.node = await startNode({ home, readingMs: 50, bridges: { whatsapp: { mode: 'local', local: { dataDir: wa.dir, account: { jid: myWa, name: user.name }, pollMs: 20 } } }, relationships: { whatsappDir: false }, agentRuntime: { harness, apiBase: () => base, debounceScale: 0, tickMs: 1e9 } })
+  s.node = await startNode({ home, readingMs: 50, bridges: { whatsapp: { mode: 'local', local: { dataDir: wa.dir, account: { jid: myWa, name: user.name }, pollMs: 20 } } }, agentRuntime: { harness, apiBase: () => base, debounceScale: 0, tickMs: 1e9 } })
   s.api = startApi({ node: s.node, token: localToken(home), port: 0, home })
   base = `http://127.0.0.1:${s.api.port}`
   // As the Mac app asks: POST /rpc overlay, with the header WhatsApp shows for the open chat.

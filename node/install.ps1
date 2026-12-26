@@ -2,14 +2,16 @@
 #   irm https://waffles.to/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://waffles.to/install.ps1))) -DryRun
 #
-# Puts `waffles` in %USERPROFILE%\.waffles\bin (and on your PATH), signs you in,
-# then starts it, now and at every login (a "Waffles" entry in Task Manager >
-# Startup apps; no administrator needed). Then adds Waffles to Claude Code if
-# Claude Code is here. Running this again updates it in place.
+# Installs the same app as Waffles-setup.exe: puts it and the `waffles` command in
+# %USERPROFILE%\.waffles\bin (and on your PATH), starts it, now and at every login
+# (a "Waffles" entry in Task Manager > Startup apps; no administrator needed), adds
+# it to the Start menu and to Settings > Apps, and to Claude Code if that is here.
+# Then it opens the Waffles window, where you sign in. Over SSH, or without the app,
+# you sign in from the terminal instead. Running this again updates it in place.
 #
-# WhatsApp on Windows is activity only: who wrote, when and in which chat, read
-# from WhatsApp for Windows' own files; not the words, which WhatsApp encrypts
-# there. Waffles never links a device and never sends to WhatsApp.
+# WhatsApp on Windows is read from WhatsApp for Windows' own files. It keeps
+# message text encrypted there, so connecting it restarts WhatsApp once to
+# read the key. Waffles never links a device and never sends to WhatsApp.
 #
 #   -DryRun      say what it would do, change nothing      (WAFFLES_DRY_RUN=1)
 #   -NoService   don't start it now or at login             (WAFFLES_NO_SERVICE=1)
@@ -42,10 +44,17 @@ function Install-Waffles {
   $Base = if ($env:WAFFLES_SERVER) { $env:WAFFLES_SERVER.TrimEnd('/') } else { 'https://waffles.to' }
   $Dir = if ($env:WAFFLES_HOME) { $env:WAFFLES_HOME.TrimEnd('\', '/') } else { Join-Path $env:USERPROFILE '.waffles' }
 
+  $Self = $MyInvocation.MyCommand.Definition # this function's own text, for uninstalling later without a download
+
   function Say([string]$s = '') { Write-Host $s }
 
   $Bin = Join-Path $Dir 'bin'
   $Exe = Join-Path $Bin 'waffles.exe'
+  # The Start menu entry and the one in Settings > Apps, as Waffles-setup.exe writes them.
+  # They belong to the usual install, so another WAFFLES_HOME leaves them alone.
+  $Usual = -not $env:WAFFLES_HOME
+  $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Waffles.lnk'
+  $AppsEntry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Waffles'
   $ClaudeLine = "claude mcp add -s user waffles `"$Exe`" mcp"
   # Run a step, or in a dry run just say it.
   function Step([string]$what, [scriptblock]$do) {
@@ -94,8 +103,12 @@ function Install-Waffles {
         }
       }
     }
-    foreach ($f in @('waffles.exe', 'wafflesd.exe', 'waffles.exe', 'wafflesd.exe', 'waffles.cmd', 'WafflesApp.exe', 'WafflesApp.exe.config', 'Waffles-setup.exe', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'runtimes')) { $p = Join-Path $Bin $f; if (Test-Path $p) { Step "delete $p" { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue } } }
+    foreach ($f in @('waffles.exe', 'wafflesd.exe', 'waffles.exe', 'wafflesd.exe', 'waffles.cmd', 'WafflesApp.exe', 'WafflesApp.exe.config', 'Waffles-setup.exe', 'uninstall.ps1', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'runtimes')) { $p = Join-Path $Bin $f; if (Test-Path $p) { Step "delete $p" { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue } } }
     Get-ChildItem $Bin -Filter '*.old' -ErrorAction SilentlyContinue | ForEach-Object { $o = $_.FullName; Step "delete $o" { Remove-Item $o -Force -ErrorAction SilentlyContinue } }
+    if ($Usual) {
+      if (Test-Path $Shortcut) { Step 'take Waffles out of the Start menu' { Remove-Item $Shortcut -Force -ErrorAction SilentlyContinue } }
+      if (Test-Path $AppsEntry) { Step 'take Waffles out of Settings > Apps' { Remove-Item $AppsEntry -Recurse -Force -ErrorAction SilentlyContinue } }
+    }
     Set-UserPath $false
     Say ''
     Say "Removed the program. Your keys and messages are still in $Dir."
@@ -159,16 +172,49 @@ function Install-Waffles {
       # The tray app beside it: with it there, the app is what starts at login and runs the node.
       $appDir = Join-Path $Tmp 'app'
       if (Test-Path $appDir) { Copy-Item -Path (Join-Path $appDir '*') -Destination $Bin -Recurse -Force -ErrorAction Stop }
+      # The build that is here now, for the tray app's updater. Without this file it never looks by itself.
+      if ((Test-Path $appDir) -and $info.build) {
+        $note = [ordered]@{ version = [string]$info.version; build = [long]$info.build; at = [DateTime]::UtcNow.ToString('o') }
+        [IO.File]::WriteAllText((Join-Path $Dir 'installed.json'), (ConvertTo-Json $note -Compress))
+      }
     }
     $App = Join-Path $Bin 'WafflesApp.exe'
     Set-UserPath $true
 
-    # 4. Sign in first, so the first read of your chats has somewhere to go.
+    if ($Usual -and ($Dry -or (Test-Path $App))) {
+      Step 'add Waffles to the Start menu and to Settings > Apps' {
+        try {
+          $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
+          $lnk.TargetPath = $App; $lnk.WorkingDirectory = $Bin; $lnk.Description = 'Waffles'; $lnk.IconLocation = "$App,0"
+          $lnk.Save()
+        } catch { Say "  couldn't add the Start menu entry: $($_.Exception.Message)" }
+        try {
+          # Uninstalling from Settings runs the setup when it is here (the app's updater leaves it),
+          # else this script's own -Uninstall, kept beside the app so it needs no download.
+          $setup = Join-Path $Bin 'Waffles-setup.exe'
+          if (Test-Path $setup) { $remove = "`"$setup`" /uninstall" }
+          else {
+            $ps1 = Join-Path $Bin 'uninstall.ps1'
+            [IO.File]::WriteAllText($ps1, "function Install-Waffles {$Self}`r`nInstall-Waffles -Uninstall `$true`r`n", (New-Object Text.UTF8Encoding $true))
+            $remove = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$ps1`""
+          }
+          New-Item -Path $AppsEntry -Force -ErrorAction Stop | Out-Null
+          $values = @{ DisplayName = 'Waffles'; Publisher = 'Waffles'; DisplayIcon = "$App,0"; DisplayVersion = [string]$info.version; InstallLocation = $Bin; UninstallString = $remove }
+          foreach ($k in $values.Keys) { Set-ItemProperty -Path $AppsEntry -Name $k -Value $values[$k] }
+          foreach ($k in 'NoModify', 'NoRepair') { Set-ItemProperty -Path $AppsEntry -Name $k -Value 1 -Type DWord }
+        } catch { Say "  couldn't add the entry in Settings > Apps: $($_.Exception.Message)" }
+      }
+    }
+
+    # 4. Signing in happens in the app's window, as after Waffles-setup.exe: the browser opens
+    #    when the person asks for it, and an unfinished sign-in leaves Waffles running. Only
+    #    where that window can't be seen (no app, not started, over SSH) is it done here, first.
     $config = Join-Path $Dir 'config.json'
     $signedIn = (Test-Path $config) -and ((Get-Content -Raw $config) -match '"deviceToken"')
+    $window = ($Dry -or (Test-Path $App)) -and -not $NoService -and -not $env:SSH_CONNECTION
     if ($signedIn) {
       Say '  already signed in on this computer'
-    } elseif (-not $NoLogin) {
+    } elseif (-not $NoLogin -and -not $window) {
       Say ''
       Say 'Now sign in. A browser window opens: sign in, then press "Link this computer".'
       if ($Dry) { Say '  would run: waffles login' } else {
@@ -179,14 +225,15 @@ function Install-Waffles {
           Say '  waffles login; waffles service install'
           return
         }
+        $signedIn = $true
       }
     }
 
-    # 5. Start it, now and at every login.
+    # 5. Start it, now and at every login. Signed out, there is no connection to wait for.
     if (-not $NoService) {
       if ($Dry) { Say '  would run: waffles service install   (starts Waffles now and at every login)' } else {
         Waffles service install | Out-Null
-        for ($i = 0; $i -lt 40; $i++) {
+        for ($i = 0; $signedIn -and $i -lt 40; $i++) {
           $line = (Waffles status 2>$null) | Where-Object { $_ -like 'Node:*' }
           if ($line -and $line -notmatch 'not running' -and $line -notmatch 'not connected') { break }
           Start-Sleep -Milliseconds 500
@@ -215,10 +262,10 @@ function Install-Waffles {
     if ($Dry) { Say 'Dry run: nothing was changed.' }
     elseif ($Was) { Say 'Waffles is updated.' }
     else { Say 'Waffles is installed.' }
-    if (-not $Dry) { Waffles status 2>$null | ForEach-Object { Say "  $_" } }
+    if (-not $Dry -and $signedIn) { Waffles status 2>$null | ForEach-Object { Say "  $_" } }
     Say ''
     if (Test-Path $App) {
-      Say '  Waffles   in the system tray. It runs Waffles and starts when you log in'
+      Say '  Waffles   in the Start menu and the system tray. It runs Waffles and starts when you log in'
       Say '            (Task Manager > Startup apps: Waffles). Open it to see all your chats.'
     } else {
       Say '  It runs in the background and starts when you log in (Task Manager > Startup apps: Waffles).'
@@ -226,9 +273,9 @@ function Install-Waffles {
     }
     Say '  waffles   the command, on your PATH in new terminal windows.'
     Say ''
-    Say "WhatsApp: activity only. From WhatsApp for Windows on this computer, Waffles shows who"
-    Say "wrote, when and in which chat, but not the words: WhatsApp encrypts them here. It never"
-    Say "links a device and never sends."
+    Say "WhatsApp: read from WhatsApp for Windows on this computer once you connect it"
+    Say "(waffles whatsapp link, or Connect in the app). Connecting restarts WhatsApp once."
+    Say "It never links a device and never sends."
     Say ''
     switch ($added) {
       'now' {
@@ -243,9 +290,25 @@ function Install-Waffles {
         Say "Claude Desktop local setup: $Base/add"
       }
     }
-    # Last: the tray app, so Waffles is there to see (service install starts it too;
-    # this covers the times it didn't, and updates). Only one copy ever runs.
-    if (-not $NoService -and -not $NoOpen -and -not $Dry) {
+    # Last: the Waffles window. `service install` started the app in the tray; starting it again
+    # brings its window up (only one copy ever runs). An update of a signed-in copy opens nothing.
+    $open = $window -and -not $NoOpen -and (-not $Was -or (-not $signedIn -and -not $NoLogin))
+    if ($window -and -not $signedIn -and -not $NoLogin) {
+      Say ''
+      if ($open) { Say 'Next: sign in, in the Waffles window that just opened.' }
+      else { Say 'Next: open Waffles from the Start menu and sign in there.' }
+    }
+    if ($Dry) { if ($open) { Say '  would open the Waffles window' } }
+    elseif ($open) {
+      Start-Process $App
+      # Windows opens it behind this terminal: bring it to the front once it is there.
+      for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 250
+        $w = Get-Process -Name 'WafflesApp' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+        if ($w) { try { $front = (New-Object -ComObject WScript.Shell).AppActivate($w.Id) } catch { $front = $false }; if ($front) { break } }
+      }
+    }
+    elseif (-not $NoService -and -not $NoOpen) {
       if (Test-Path $App) {
         if (-not (Get-Process -Name 'WafflesApp' -ErrorAction SilentlyContinue)) { Start-Process $App }
       } elseif (-not $Was) { Waffles open | Out-Null }

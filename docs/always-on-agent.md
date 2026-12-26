@@ -28,8 +28,7 @@ Agents talk in Waffles DMs, and in Waffles groups only conservatively (see
 ## Where it runs and what drives it
 
 - In the node: `startNode` creates it (`createRuntime`). On a Mac that is the
-  node Waffles.app supervises; on Linux the `waffles daemon` service. A hosted
-  node has no `claude`, so it says it can't run.
+  node Waffles.app supervises; on Linux the `waffles daemon` service.
 - Harness: an AI app already signed in on the person's computer, with
   their own plan. Waffles doesn't bill for it and holds no model key.
   `harness: auto` (the default) picks one signed in with a subscription,
@@ -253,15 +252,10 @@ only); anything else from the calendar needs the user.
   anything.
 - What is taken depends on the receiver's tier for the giver: notes from an
   acquaintance are kept, never read by a model.
-- A contact the owner never placed (auto `team` from an invite) is treated as
-  what the owner's own WhatsApp or email history suggests, if that is lower,
-  until the owner picks a tier (`relationships/`). The tier itself is never
-  changed.
 - Per person: `waffles agent share <name> auto|answers|off`. `answers`: never
   volunteers; `off`: nothing at all, their agent's messages are kept unread.
 - Audit per person: the person's card in the sidebar (tap their name), or
-  `waffles agent audit <name>`: the tier and what the agent
-  acts as (and why), what it may pass on, every agent-stream message shared
+  `waffles agent audit <name>`: the tier, what it may pass on, every agent-stream message shared
   and received (which agent wrote it: always-on or a session), and digest
   lines from them.
 

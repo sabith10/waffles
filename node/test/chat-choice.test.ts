@@ -93,6 +93,51 @@ describe('the rule, by itself', () => {
     expect([again.isConnected('wa:a'), again.isConnected('wa:b'), again.isConnected('wa:c')]).toEqual([true, false, true])
   })
 
+  test('the list: what the person switched on or off first, latest change first, then by latest message', () => {
+    const store = kv()
+    let t = 1000
+    const c = chatChoice({ network: 'whatsapp', kv: store, now: () => t })
+    const here = ['a', 'b', 'c', 'd', 'e'].map((x, i) => ({ id: `wa:${x}`, kind: 'group' as const, title: x, lastAt: 100 - i }))
+    const order = (x = c) => x.list([], here).map((r) => r.title).join('')
+    expect(order()).toBe('abcde')
+    c.change([], ['wa:d'])
+    t = 2000
+    c.change([], ['wa:e', 'wa:c']) // together: by latest message
+    expect(order()).toBe('cedab')
+    t = 3000
+    c.change(['wa:d'], []) // switching on counts too
+    expect(order()).toBe('dceab')
+    t = 4000
+    c.change(['wa:d'], ['wa:c']) // already that way: not a change
+    expect(order()).toBe('dceab')
+    expect(c.list([], here)[0]).toMatchObject({ title: 'd', connected: true, byHand: true })
+    expect(order(chatChoice({ network: 'whatsapp', kv: store }))).toBe('dceab')
+  })
+
+  test('a chat switched off before times were kept comes after the dated ones and before the rest', () => {
+    const store = kv()
+    store.set('chats:whatsapp', JSON.stringify({ v: 2, off: { 'wa:c': true } }))
+    const c = chatChoice({ network: 'whatsapp', kv: store })
+    const here = ['a', 'b', 'c'].map((x, i) => ({ id: `wa:${x}`, kind: 'group' as const, title: x, lastAt: 100 - i }))
+    c.change([], ['wa:b'])
+    expect(c.list([], here).map((r) => r.title)).toEqual(['b', 'c', 'a'])
+  })
+
+  test('a quick choice over the whole list does not count as switching each chat', () => {
+    const store = kv()
+    const c = chatChoice({ network: 'whatsapp', kv: store })
+    const here = ['a', 'b', 'c', 'd'].map((x, i) => ({ id: `wa:${x}`, kind: 'group' as const, title: x, lastAt: 100 - i }))
+    const byHand = (x = c) => x.list([], here).filter((r) => r.byHand).map((r) => r.title)
+    c.change([], ['wa:b', 'wa:c', 'wa:d'], ['wa:b', 'wa:c'])
+    expect(byHand()).toEqual(['d'])
+    expect(c.list([], here).map((r) => r.title)).toEqual(['d', 'a', 'b', 'c'])
+    expect(byHand(chatChoice({ network: 'whatsapp', kv: store }))).toEqual(['d'])
+    c.change(['wa:d'], [], ['wa:d']) // "All" afterwards takes it back
+    expect(byHand()).toEqual([])
+    c.change(['wa:b'], [])
+    expect(byHand()).toEqual(['b'])
+  })
+
   test('names, and the quick choices', () => {
     const rows = [{ id: 'wa:1', kind: 'group' as const, title: 'Sunday football', mineAt: Date.now() - 86400_000 }, { id: 'wa:2', kind: 'group' as const, title: 'Football fans' }, { id: 'wa:3', kind: 'dm' as const, title: 'Matt' }]
     expect(resolveChats(rows, ['wa:3', 'sunday football']).ids).toEqual(['wa:3', 'wa:1'])

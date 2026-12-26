@@ -128,7 +128,7 @@ namespace WafflesSetup {
 
     public static void Uninstall() {
       if (File.Exists(P.Exe)) Run(P.Exe, "service uninstall");
-      foreach (var n in new[] { "waffles.exe", "wafflesd.exe", "WafflesApp.exe", "WafflesApp.exe.config", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "Microsoft.Web.WebView2.Wpf.dll" }) {
+      foreach (var n in new[] { "waffles.exe", "wafflesd.exe", "WafflesApp.exe", "WafflesApp.exe.config", "uninstall.ps1", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "Microsoft.Web.WebView2.Wpf.dll" }) {
         var p = Path.Combine(P.Bin, n);
         try { if (File.Exists(p)) File.Delete(p); } catch { }
       }
@@ -188,9 +188,8 @@ namespace WafflesSetup {
           try { Steps.Install(m => BeginInvoke((Action)(() => body.Text = m))); } finally { Program.Give(); }
         });
         title.Text = "Waffles is installed";
-        body.Text = "Continue in the Waffles window to set up local capture, sign in and connect your AI.\n\n"
-          + "Waffles sits in the tray by the clock and starts when you sign in to Windows.\n\n"
-          + "Slack, Discord and Teams (experimental) support local capture. WhatsApp is partial. Message text coming soon!";
+        body.Text = "Continue in the Waffles window to sign in and connect your apps and your AI.\n\n"
+          + "Waffles sits in the tray by the clock and starts when you sign in to Windows.";
         // Open the desktop app for setup.
         try { Process.Start(new ProcessStartInfo(P.App) { UseShellExecute = false, WorkingDirectory = P.Bin }); } catch (Exception x) { P.Say("open: " + x.Message); }
       } catch (Exception x) {

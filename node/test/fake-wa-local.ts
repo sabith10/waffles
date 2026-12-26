@@ -22,7 +22,7 @@ export function fakeWhatsApp(dir: string) {
     CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZCONTACTNAME VARCHAR, ZFIRSTNAME VARCHAR, ZMEMBERJID VARCHAR);
     CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, Z_OPT INTEGER, ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZCHATSESSION INTEGER, ZGROUPMEMBER INTEGER, ZMEDIAITEM INTEGER,
       ZPARENTMESSAGE INTEGER, ZMESSAGEDATE TIMESTAMP, ZFROMJID VARCHAR, ZPUSHNAME VARCHAR, ZSTANZAID VARCHAR, ZTEXT VARCHAR, ZTOJID VARCHAR);
-    CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZTITLE VARCHAR);
+    CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZTITLE VARCHAR, ZMEDIALOCALPATH VARCHAR, ZXMPPTHUMBPATH VARCHAR);
     CREATE TABLE ZWACHATPUSHCONFIG (Z_PK INTEGER PRIMARY KEY, ZALERTS INTEGER, ZMUTEDUNTIL TIMESTAMP, ZJID VARCHAR);
     CREATE INDEX Z_WAMessage_byMessageDateIndex ON ZWAMESSAGE (ZMESSAGEDATE);
     CREATE INDEX ZWAMESSAGE_ZCHATSESSION_INDEX ON ZWAMESSAGE (ZCHATSESSION);
@@ -71,6 +71,12 @@ export function fakeWhatsApp(dir: string) {
     }
     db.query('UPDATE ZWAMESSAGE SET Z_OPT = Z_OPT + 1 WHERE Z_PK = ?').run(m.pk)
   }
+  // A photo's files: `file` once it is downloaded, `thumb` from the start. Paths are relative to Message/.
+  function media(id: string, paths: { file?: string; thumb?: string }) {
+    const m = db.query('SELECT ZMEDIAITEM item FROM ZWAMESSAGE WHERE ZSTANZAID = ?').get(id) as { item: number | null }
+    if (!m.item) caption(id, '')
+    db.query('UPDATE ZWAMEDIAITEM SET ZMEDIALOCALPATH = ?, ZXMPPTHUMBPATH = ? WHERE Z_PK = (SELECT ZMEDIAITEM FROM ZWAMESSAGE WHERE ZSTANZAID = ?)').run(paths.file ?? null, paths.thumb ?? null, id)
+  }
   const edit = (id: string, text: string | null) => void db.query('UPDATE ZWAMESSAGE SET ZTEXT = ?, Z_OPT = Z_OPT + 1 WHERE ZSTANZAID = ?').run(text, id)
   // "Delete for everyone": the row stays, as a "this message was deleted" marker (type 14).
   const revoke = (id: string) => void db.query('UPDATE ZWAMESSAGE SET ZMESSAGETYPE = 14, ZTEXT = NULL, Z_OPT = Z_OPT + 1 WHERE ZSTANZAID = ?').run(id)
@@ -97,5 +103,5 @@ export function fakeWhatsApp(dir: string) {
     lid.query('INSERT INTO ZWAZACCOUNT (ZIDENTIFIER, ZPHONENUMBER) VALUES (?, ?)').run(lidJid, phone)
   }
 
-  return { dir, db, chat, member, message, caption, edit, revoke, remove, unread, markUnread, mute, hide, archive, lidOf, pushName, sessions, members, close: () => { db.close(); lid.close() } }
+  return { dir, db, chat, member, message, caption, media, edit, revoke, remove, unread, markUnread, mute, hide, archive, lidOf, pushName, sessions, members, close: () => { db.close(); lid.close() } }
 }

@@ -11,7 +11,7 @@
 
 type Rpc = (method: string, params?: Record<string, unknown>) => Promise<any>
 
-export const SOURCES_WITH_CHATS = ['whatsapp', 'slack', 'teams', 'email', 'discord']
+export const SOURCES_WITH_CHATS = ['whatsapp', 'slack', 'teams', 'email', 'discord', 'imessage', 'telegram']
 export const CHATS_USAGE = (n: string) => `Usage: waffles ${n} chats [words] [--groups | --dms] | waffles ${n} chats connect <name or id>... [--confirm] | waffles ${n} chats disconnect <name or id>... | waffles ${n} chats set all|none|dms|groups|recent [--confirm]`
 
 export async function chatsCmd(network: string, args: string[], rpc: Rpc, say: (s?: string) => void, only?: 'dm' | 'group') {

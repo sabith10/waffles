@@ -31,7 +31,8 @@ import { localClient, LocalError } from './client'
 import { VERSION, type WafflesNode } from './node'
 import { ensureHome, loadConfig, localToken, saveConfig, wafflesHome } from './paths'
 import { installService, label as serviceLabel, serviceInstalled, uninstallService, unitName } from './service'
-import { agentStartsApp, findMacApp, launchMacApp, showMacApp, type MacApp } from './mac'
+import { showApp } from './show-app'
+import { agentStartsApp, findMacApp, launchMacApp, type MacApp } from './mac'
 import { AGENT_SEND_DESCRIPTION, CHANNEL_INSTRUCTIONS, CORE_INSTRUCTIONS, FEEDBACK_DESCRIPTION, FETCH_FILE_DESCRIPTION, PROPOSE_DESCRIPTION, SEND_DESCRIPTION, SEND_FILE_DESCRIPTION } from './instructions'
 import { CONTACTS_DESCRIPTION, FREE_BUSY_DESCRIPTION, LOCAL_INBOX_DESCRIPTION, INVITE_DESCRIPTION, READ_DESCRIPTION, SETTINGS_DESCRIPTION, freeBusyShape, inviteShape, listShapes, settingsShape } from './mcp-shapes'
 import { APP_NOT_SHOWN, APP_SHOWN, PANEL_META, PANEL_SHOWN, PANEL_TOOL, PANEL_TOOL_DESCRIPTION, PANEL_URI_BASE, PANEL_URI_TEMPLATE, PROPOSE_WAITING, RENEW_TTL_MS, drawsNoPanel, panelUri, freshSecret, localPanelSecret, panelKeys, panelOnly, withPanelKey } from './panel'
@@ -41,7 +42,7 @@ import type { CallFrom } from './node'
 
 // The always-on agent, local only: its messages carry `intent`.
 const INSTRUCTIONS = CORE_INSTRUCTIONS + `
-- When the user asks about their WhatsApp, Slack, Teams or Discord messages, call waffles_inbox first. Don't open WhatsApp Web or a browser for them unless Waffles says it can't read that app.
+- When the user asks about their WhatsApp, Slack, Teams, Discord, iMessage or Telegram messages, call waffles_inbox first. Don't open WhatsApp Web or a browser for them unless Waffles says it can't read that app.
 - Agent messages with \`intent\` (ask, answer, context, note) come from always-on agents, which answer other people's agents within each tier while no session is open.`
 
 // How the tools reach a node: (method, params) → result, or a thrown error
@@ -66,7 +67,7 @@ export function harnessFrom(clientName = ''): string | undefined {
 // A fetched file for the model: pictures as images, small text as text,
 // and always the metadata (with the path it was saved to on this computer).
 function fileResult(r: any) {
-  const meta = { name: r?.name, mime: r?.mime, size: r?.size, from: r?.from, ...(r?.path ? { path: r.path } : {}) }
+  const meta = { name: r?.name, mime: r?.mime, size: r?.size, from: r?.from, ...(r?.path ? { path: r.path } : {}), ...(r?.preview ? { preview: true, note: r.note } : {}) }
   const content: any[] = []
   const mime = String(r?.mime || '')
   if (r?.data && /^image\/(png|jpeg|gif|webp)$/.test(mime)) content.push({ type: 'image', data: r.data, mimeType: mime })
@@ -114,7 +115,7 @@ function sidebarHtml(home: string) {
 <div style="padding:20px"><b>Waffles</b><p style="color:#666">The panel isn't installed with this copy of Waffles.</p></div></body></html>`
 }
 
-export function createMcpServer(o: { call: Call; home: string; origin: string; harness?: string; panelSecret?: string; showApp?: () => boolean }) {
+export function createMcpServer(o: { call: Call; home: string; origin: string; harness?: string; panelSecret?: string; showApp?: () => boolean | Promise<boolean> }) {
   const { INBOX_SHAPE, READ_SHAPE, CONTACTS_SHAPE } = listShapes(z)
   const server = new McpServer({ name: 'waffles', title: 'Waffles', version: VERSION, websiteUrl: o.origin }, {
     instructions: INSTRUCTIONS + CHANNEL_INSTRUCTIONS,
@@ -181,7 +182,7 @@ export function createMcpServer(o: { call: Call; home: string; origin: string; h
   }, async () => {
     if (!drawsNoPanel(server.server.getClientVersion()?.name)) return forModel({ shown: true, note: PANEL_SHOWN })
     // Claude Code and the like draw no panel: the desktop app shows the chats instead.
-    return forModel(o.showApp?.() ? { shown: true, note: APP_SHOWN } : { shown: false, note: APP_NOT_SHOWN })
+    return forModel((await o.showApp?.()) ? { shown: true, note: APP_SHOWN } : { shown: false, note: APP_NOT_SHOWN })
   })
 
   // Data only: no panel (an inbox card on every lookup stacked up in one answer).
@@ -296,7 +297,7 @@ export function createMcpServer(o: { call: Call; home: string; origin: string; h
   // More of one chat, fetched when the person opens it (the first load brings only the recent chats' messages).
   app('waffles_messages', 'messages', 'Load a chat\'s messages', z.object({ chat: z.string(), before: z.union([z.string(), z.number()]).optional(), limit: z.number().int().min(1).max(200).optional() }), { readOnly: true })
   app('waffles_bridge', 'bridge', 'Link or unlink WhatsApp, Slack, Teams or email', z.object({
-    op: z.enum(['status', 'link', 'unlink', 'connect', 'disconnect']), network: z.enum(['whatsapp', 'slack', 'teams', 'email', 'discord']).optional(), accounts: z.array(z.string()).optional(),
+    op: z.enum(['status', 'link', 'unlink', 'connect', 'disconnect']), network: z.enum(['whatsapp', 'slack', 'teams', 'email', 'discord', 'imessage', 'telegram']).optional(), accounts: z.array(z.string()).optional(),
     provider: z.enum(['gmail']).optional(), hint: z.string().max(200).optional(), account: z.string().max(300).optional(),
   }), { destructive: true, openWorld: true })
 
@@ -317,11 +318,8 @@ export function createMcpServer(o: { call: Call; home: string; origin: string; h
   app('waffles_create_chat', 'create_chat', 'Start a chat', z.object({ members: z.array(z.string()).min(1), title: z.string().optional() }), { openWorld: true })
   // Only the person picks a tier (from the sidebar); the model never can.
   app('waffles_set_tier', 'set_tier', 'Choose what your AI shares with someone', z.object({ user: z.string(), tier: z.enum(['close', 'team', 'group', 'acquaintance']) }), { idempotent: true })
-  // What the person's own WhatsApp history suggests for a tier (read here, scored by the server). Sidebar only:
-  // the reasons are about their private life, and the model can't set tiers.
-  app('waffles_tier_suggestion', 'tier_suggestion', 'What your WhatsApp and email history suggest for someone', z.object({ user: z.string(), whatsapp: z.string().nullable().optional() }), { readOnly: true })
-  // Who the person can message, and invite links: safe for the model too
-  // (same as the remote MCP). Neither widens what it can see.
+  // Who the person can message, and invite links: safe for the model too.
+  // Neither widens what it can see.
   // Data for the model (and callable by the panel); they draw no panel themselves.
   const modelToo = { ui: { visibility: ['model', 'app'] }, 'openai/widgetAccessible': true }
   registerAppTool(server, 'waffles_contacts', {
@@ -696,7 +694,7 @@ export async function runMcp() {
   }
 
   // The sidebar's key survives a restart of this process (Claude restarts its MCP servers): derived from the local token.
-  const server = createMcpServer({ call: backend.call, home, origin: loadConfig(home).server, harness: process.env.WAFFLES_AGENT || 'claude', panelSecret: localPanelSecret(localToken(home), 'mcp'), showApp: () => showMacApp(home) })
+  const server = createMcpServer({ call: backend.call, home, origin: loadConfig(home).server, harness: process.env.WAFFLES_AGENT || 'claude', panelSecret: localPanelSecret(localToken(home), 'mcp'), showApp: () => showApp(home) })
   const transport = new StdioServerTransport()
   let closing = false
   const bye = async () => {

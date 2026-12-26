@@ -44,7 +44,6 @@ export type NodeSurface = {
   store: Store
   me: () => string | undefined
   tierOf: (userId: string) => Tier
-  suggestTier: (userId: string) => Tier | null // advice from the owner's WhatsApp/email history
   dmWith: (userId: string) => Promise<Json> // the Waffles DM with a contact (made if need be)
   agentSend: (chat: Json, text: string, o: { intent: Intent; replyTo?: string }) => Promise<Json> // the agent stream, through the tier gate
   propose: (chat: Json, p: { label: string; detail?: string; action: string; payload: Json; msgId?: string }) => Json
@@ -62,7 +61,6 @@ export type RuntimeOpts = {
   // Which AI CLIs are here and how they're signed in (detect.ts). Without it
   // (tests, embedders) the harness setting is used as it is.
   detect?: () => Promise<Detection>
-  unavailable?: string // why it can't run here at all (a hosted node)
   now?: () => number
   tickMs?: number // the timer for notes and the picture (default 15 minutes)
   debounceScale?: number // tests: 0 runs at once
@@ -135,7 +133,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
   }
   function resolved(setting = st.settings().harness): { name: string | null; cli?: CliStatus; why?: string; h: Harness | null } {
     if (typeof o.harness !== 'function') return { name: o.harness.name, h: o.harness }
-    if (!o.detect) { const h = o.harness(setting); return { name: h ? setting : null, h, ...(h ? {} : { why: o.unavailable || `no harness "${setting}"` }) } }
+    if (!o.detect) { const h = o.harness(setting); return { name: h ? setting : null, h, ...(h ? {} : { why: `no harness "${setting}"` }) } }
     const c = chooseHarness(det, setting)
     const h = c.name ? o.harness(c.name) : null
     return { ...c, h, ...(c.name && !h ? { why: `no harness "${c.name}"` } : {}) }
@@ -149,20 +147,10 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
   const shareLevel = (userId: string): ShareLevel => { const v = n.store.get(`agent_share:${userId}`); return isShareLevel(v) ? v : 'auto' }
 
   // ── Who is this, to the agent? ────────────────────────────────────────
-  // The owner's tier, unless they never chose one here and their own
-  // WhatsApp or email history says the person is less close than that: then
-  // the agent acts on the lower one. It never changes the tier itself.
-  function effective(userId: string): { tier: Tier; set: Tier; capped?: Tier } {
-    const set = n.tierOf(userId)
-    if (n.store.get(`tier_confirmed:${userId}`)) return { tier: set, set }
-    let s: Tier | null = null
-    try { s = n.suggestTier(userId) } catch {}
-    return s && TIER_RANK[s] < TIER_RANK[set] ? { tier: s, set, capped: s } : { tier: set, set }
-  }
   const others = (chat: Json) => (chat.members || []).filter((m: string) => m !== me())
-  const chatTier = (chat: Json): Tier => lowestTier(others(chat).map((u: string) => effective(u).tier))
+  const chatTier = (chat: Json): Tier => lowestTier(others(chat).map((u: string) => n.tierOf(u)))
 
-  // The Waffles contact behind a WhatsApp DM, if the owner linked them (tier picker) or the number matches.
+  // The Waffles contact behind a WhatsApp DM, if their number was verified or matches.
   function contactForBridged(chat: Json): string | null {
     if (chat.kind !== 'dm' || chat.transport !== 'whatsapp') return null
     const waId = others(chat)[0]
@@ -326,7 +314,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
       }
     }
     // A group counts as its least trusted member, whoever asked.
-    const tier = chat.kind === 'group' ? chatTier(chat) : b.them ? effective(b.them).tier : b.kind === 'refresh' ? 'close' : chatTier(chat)
+    const tier = chat.kind === 'group' ? chatTier(chat) : b.them ? n.tierOf(b.them) : b.kind === 'refresh' ? 'close' : chatTier(chat)
     const over = canSpend()
     if (over) {
       st.log({ kind: b.kind, chat: b.chatId, them: b.them, outcome: 'skipped', why: `budget: ${over}` })
@@ -375,7 +363,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
     buckets.delete(key)
     const s = st.settings()
     if (!s.on) return
-    const tier = b.them ? effective(b.them).tier : 'close'
+    const tier = b.them ? n.tierOf(b.them) : 'close'
     if (inQuiet(new Date(now()), s.quiet) && !quietAllows(b.kind, tier)) {
       buckets.set(key, b)
       b.timer = later(() => fire(key), quietEndsAt(new Date(now()), s.quiet) - now())
@@ -415,7 +403,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
       const them = m.from
       if (shareLevel(them) === 'off') return st.log({ kind: 'ignored', chat: chat.id, them, why: 'sharing with them is off' })
       const intent: Intent = isIntent(m.intent) ? m.intent : 'ask'
-      const tier = effective(them).tier
+      const tier = n.tierOf(them)
       if (intent === 'ask') {
         if (!m.intent && ACKISH.test(String(m.text || '').trim())) return
         return enqueue('reply', chat.id, them, m)
@@ -437,7 +425,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
     // WhatsApp is a source for the agent only when the owner switches it on (off by default).
     else if (chat.transport === 'whatsapp' && s.sources.whatsapp === true) { them = contactForBridged(chat); wchat = undefined }
     if (!them || n.store.user(them)?.bridge) return
-    const tier = effective(them).tier
+    const tier = n.tierOf(them)
     if (!UNPROMPTED[tier].enrich || shareLevel(them) !== 'auto') return
     const why = warrantsContext(m.text, { attachment: !!m.attachment, topics: topicWords(shareable(tier).map((i) => i.text)) })
     if (!why) return
@@ -502,7 +490,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
     const owner = ownerName()
     for (const u of n.store.users()) {
       if (u.bridge || u.id === me() || shareLevel(u.id) !== 'auto') continue
-      const { tier } = effective(u.id)
+      const tier = n.tierOf(u.id)
       const every = UNPROMPTED[tier].notesEveryDays
       if (!every) continue
       const last = Number(n.store.get(`agent:note_last:${u.id}`) || 0)
@@ -568,7 +556,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
         if (claim) throw new AgentError('unverified', claim)
         if (tool !== 'ask') {
           // Share now, ask the owner, or nothing: under the tier, with what this node remembers about the pair.
-          const members = t.chat.kind === 'dm' || !Array.isArray(t.chat.members) ? [{ userId: t.them, tier: effective(t.them).tier }] : others(t.chat).map((u: string) => ({ userId: u, tier: effective(u).tier }))
+          const members = t.chat.kind === 'dm' || !Array.isArray(t.chat.members) ? [{ userId: t.them, tier: n.tierOf(t.them) }] : others(t.chat).map((u: string) => ({ userId: u, tier: n.tierOf(u) }))
           const d = await cs.check({ members, tool, body, ...(tool === 'answer' && t.trigger ? { request: String(t.trigger.text || '') } : {}) })
           if (d?.decision === 'ask') t.asked = d.category
           if (d?.decision === 'ask') throw new AgentError('ask_owner', `${ownerName()} wants to see this first (${d.category}: ${d.reasons[d.reasons.length - 1]}). Don't send it to their agent; suggest it to ${ownerName()} with \`propose\`.`)
@@ -713,7 +701,7 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
   // agent-stream message in chats with them, which agent wrote it, and what
   // it put in the owner's digest.
   function audit(userId: string) {
-    const eff = effective(userId)
+    const tier = n.tierOf(userId)
     const chats = n.store.chats().filter((c) => c.transport === 'waffles' && (c.members || []).includes(userId))
     const rows: Json[] = []
     for (const c of chats) for (const m of n.store.messages(c.id, 500)) {
@@ -722,11 +710,10 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
     }
     rows.sort((a, b) => b.at - a.at)
     return {
-      user: userId, name: nameOf(userId), tier: eff.set, actsAs: eff.tier,
-      ...(eff.capped ? { why: `You haven't chosen a tier for ${nameOf(userId)} here, and your own history suggests ${eff.capped}: your agent acts as if they were ${eff.capped} until you choose.` } : {}),
+      user: userId, name: nameOf(userId), tier,
       sharing: shareLevel(userId),
-      volunteers: shareLevel(userId) === 'auto' ? UNPROMPTED[eff.tier] : { enrich: false, notesEveryDays: null, freeBusy: UNPROMPTED[eff.tier].freeBusy, derived: false, judge: UNPROMPTED[eff.tier].judge },
-      mayShare: shareLevel(userId) === 'off' ? [] : shareable(eff.tier).map((i) => i.text),
+      volunteers: shareLevel(userId) === 'auto' ? UNPROMPTED[tier] : { enrich: false, notesEveryDays: null, freeBusy: UNPROMPTED[tier].freeBusy, derived: false, judge: UNPROMPTED[tier].judge },
+      mayShare: shareLevel(userId) === 'off' ? [] : shareable(tier).map((i) => i.text),
       shared: rows.filter((r) => r.direction === 'shared'),
       received: rows.filter((r) => r.direction === 'received'),
       digest: st.digestFrom(userId),
@@ -754,7 +741,6 @@ export function createRuntime(n: NodeSurface, o: RuntimeOpts) {
     setOn,
     audit,
     setShare,
-    effective,
     contextSharing: cs,
     tick,
     // The chats a turn is running in or waiting to run in (the overlay's "Now").

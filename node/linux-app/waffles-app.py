@@ -17,7 +17,11 @@
 import gi, hashlib, json, os, platform, signal, socket, subprocess, sys, threading, time, urllib.request
 
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GLib  # noqa: E402
+from gi.repository import GLib  # noqa: E402
+# Wayland desktops find a window's name and icon by its app ID, which GTK takes from the
+# program name: it has to match waffles.desktop, not this script's file name.
+GLib.set_prgname('waffles')
+from gi.repository import Gtk  # noqa: E402
 
 try:
     gi.require_version('WebKit2', '4.1')
@@ -41,6 +45,10 @@ AUTOSTART = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.pa
 SETTINGS = os.path.join(HOME, 'app-settings.json')
 NOTE = os.path.join(HOME, 'update-note.json')
 ARCH = {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine().lower(), 'x64')
+
+
+STARTING = '''<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;font:16px sans-serif;color:#15151a;background:#fff">
+<div style="text-align:center"><h1 style="font:32px Georgia,serif;margin:0 0 10px">Waffles is starting…</h1><p style="margin:0;color:#555">With a lot of messages this can take a few minutes.</p></div>'''
 
 
 def read(name, default=None):
@@ -116,6 +124,13 @@ def auto_update():
     return s.get('autoUpdate', True) is not False
 
 
+def fetch(path, timeout):
+    # Named: Cloudflare, in front of the server, refuses Python's default user agent.
+    req = urllib.request.Request(server() + path, headers={'User-Agent': 'Waffles-Linux'})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
 class Updater:
     """The node binary, from /dl/waffles-linux.json: { version, build, notes?, x64: {file, sha256}, arm64: {…} }."""
 
@@ -135,8 +150,7 @@ class Updater:
     def _check(self, by_hand):
         self._set('checking')
         try:
-            with urllib.request.urlopen(server() + '/dl/waffles-linux.json', timeout=20) as r:
-                m = json.loads(r.read().decode())
+            m = json.loads(fetch('/dl/waffles-linux.json', 20).decode())
             want = (m.get(ARCH) or {})
             sha, name = (want.get('sha256') or '').lower(), want.get('file')
             self.version, self.notes = m.get('version', ''), [n for n in (m.get('notes') or []) if isinstance(n, str)][:3]
@@ -155,8 +169,7 @@ class Updater:
                     self.version_ready = True
                     continue
                 self._set('downloading')
-                with urllib.request.urlopen(server() + '/dl/' + urllib.request.quote(ename), timeout=300) as r:
-                    data = r.read()
+                data = fetch('/dl/' + urllib.request.quote(ename), 300)
                 if hashlib.sha256(data).hexdigest() != esha:
                     raise Exception("the download didn't match its checksum")
                 tmp = path + '.download'
@@ -183,19 +196,22 @@ class Updater:
 class App:
     def __init__(self, background):
         self.last, self.status, self.whatsapp, self.window, self.web = None, None, None, None, None
+        # The node's page in the window: the address it was asked from, whether it is there, and since when
+        # it has been loading (0: it isn't). `asking`: for a link to it. `retrying`: a next try is planned.
+        self.loaded, self.arrived, self.loading, self.asking, self.retrying = None, False, 0, False, False
         self.paused = not systemctl('is-active', '--quiet', UNIT) and os.path.exists(os.path.join(HOME, 'paused'))
         self.updater = Updater(self.rebuild)
         self.menu = Gtk.Menu()
         if Indicator:
             self.tray = Indicator.Indicator.new('waffles', ICON if os.path.exists(ICON) else 'mail-message-new', Indicator.IndicatorCategory.APPLICATION_STATUS)
-            self.tray.set_title('Waffles (alpha)')
+            self.tray.set_title('Waffles')
             self.tray.set_status(Indicator.IndicatorStatus.ACTIVE)
             self.tray.set_menu(self.menu)
         else:
             self.tray = Gtk.StatusIcon()
             self.tray.set_from_file(ICON) if os.path.exists(ICON) else self.tray.set_from_icon_name('mail-message-new')
-            self.tray.set_title('Waffles (alpha)')
-            self.tray.set_tooltip_text('Waffles (alpha)')
+            self.tray.set_title('Waffles')
+            self.tray.set_tooltip_text('Waffles')
             self.tray.connect('activate', lambda *_: self.open_window())
             self.tray.connect('popup-menu', lambda icon, button, t: (self.rebuild(), self.menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, t)))
         self.rebuild()
@@ -215,6 +231,7 @@ class App:
         wa = rpc(h['base'], 'bridge', {'op': 'status', 'network': 'whatsapp'}) if h else None
         self.last, self.status, self.whatsapp = h, st, wa
         GLib.idle_add(self.rebuild)
+        GLib.idle_add(self.keep_page)
 
     def refresh(self):
         threading.Thread(target=self._poll, daemon=True).start()
@@ -276,6 +293,8 @@ class App:
         if (read('update-note.json', {}) or {}).get('pending'):
             add(self.menu, 'Updated: see what changed', self.show_note)
         add(self.menu, 'Open Waffles', self.open_window)
+        if time.localtime().tm_mon in (12, 1):  # node/src/wrapped.ts, inSeason
+            add(self.menu, 'Your year on WhatsApp…', self.show_year)
         a = (self.status or {}).get('agent')
         if a is not None and self.last and self.last.get('signedIn') and not self.paused:
             if a.get('digest'):
@@ -294,7 +313,7 @@ class App:
         add(more, 'Start at login', self.toggle_login, check=os.path.exists(AUTOSTART))
         add(more, 'Update automatically', self.toggle_auto, check=auto_update())
         more.append(Gtk.SeparatorMenuItem())
-        add(more, f"Waffles (alpha) {((self.last or {}).get('version') or '')}".strip())
+        add(more, f"Waffles {((self.last or {}).get('version') or '')}".strip())
         u = self.updater
         if u.state == 'checking':
             add(more, 'Looking for updates…')
@@ -308,7 +327,7 @@ class App:
             elif u.state == 'failed':
                 add(more, f"Couldn't check for updates: {u.error}")
             add(more, 'Check for updates…', lambda: self.updater.check(True))
-        add(more, 'About Waffles (alpha)', self.about)
+        add(more, 'About Waffles', self.about)
         settings.set_submenu(more)
         self.menu.append(settings)
         self.menu.append(Gtk.SeparatorMenuItem())
@@ -318,44 +337,118 @@ class App:
 
     # ── actions ──
     def open_window(self):
-        h = self.last or health()
         if WebKit2 is None:
             # No WebKit2GTK here: the same page in the browser.
             subprocess.Popen([BIN, 'open'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         if self.window is None:
-            self.window = Gtk.Window(title='Waffles (alpha)')
+            self.window = Gtk.Window(title='Waffles')
             self.window.set_default_size(1100, 760)
             self.window.set_wmclass('waffles', 'Waffles')
             if os.path.exists(ICON):
                 self.window.set_icon_from_file(ICON)
             self.web = WebKit2.WebView()
             self.web.connect('decide-policy', self.policy)
+            self.web.connect('create', self.new_window)
+            self.web.connect('load-changed', self.load_changed)
+            self.web.connect('load-failed', self.load_failed)
+            self.web.connect('web-process-terminated', lambda *_: self.lost_page())
             self.window.add(self.web)
             self.window.connect('delete-event', lambda w, e: w.hide() or True)  # closing leaves the tray icon
-            self.loaded = None
+            self.waiting_page()
         self.window.show_all()
         self.window.present()
-        if h and self.loaded != h['base']:
-            try:
-                url = http('POST', h['base'] + '/open').get('url') or h['base'] + '/'
-            except Exception:
-                url = h['base'] + '/'
-            self.loaded = h['base']
+        self.keep_page()
+
+    # Get the node's page into the window if it isn't there: when it is opened, and every few seconds
+    # while it is open. Never raises the window. A page that is up is left alone, also while the node
+    # restarts: it reconnects by itself, and may hold something half typed.
+    def keep_page(self):
+        if self.web is None or not self.window.get_visible() or self.asking:
+            return False
+        if self.arrived and (not self.last or self.last['base'] == self.loaded):
+            return False
+        if self.loading and time.time() - self.loading < 60:
+            return False
+        self.asking = True
+        threading.Thread(target=self._ask_page, daemon=True).start()
+        return False
+
+    # Through a one-time link: without one the node only serves a page that says to open Waffles from
+    # its app, so that is never shown. Off the window's thread: a busy node takes a while to answer.
+    def _ask_page(self):
+        base = url = None
+        try:
+            h = health()
+            if h:
+                base = h['base']
+                url = (http('POST', base + '/open') or {}).get('url')
+        except Exception:
+            pass
+        GLib.idle_add(self._go_page, base, url)
+
+    def _go_page(self, base, url):
+        self.asking = False
+        if url:
+            self.loaded, self.arrived, self.loading = base, False, time.time()
             self.web.load_uri(url)
-        elif not h:
-            self.web.load_html('<p style="font:16px sans-serif;margin:40px">Waffles is starting…</p>', None)
-            GLib.timeout_add_seconds(2, lambda: (self.open_window(), False)[1])
+        elif not self.retrying:
+            self.retrying = True
+
+            def again():
+                self.retrying = False
+                return self.keep_page()
+            GLib.timeout_add_seconds(2, again)
+        return False
+
+    def waiting_page(self):
+        self.web.load_html(STARTING, None)
+
+    def lost_page(self):
+        self.arrived, self.loading = False, 0
+        self.waiting_page()  # the next look, within seconds, asks again
+
+    def load_changed(self, web, event):
+        if event == WebKit2.LoadEvent.FINISHED and self.loading and (web.get_uri() or '').startswith(self.loaded):
+            self.arrived, self.loading = True, 0
+
+    def load_failed(self, web, event, uri, error):
+        if not self.loading or not uri.startswith(self.loaded):
+            return False
+        self.lost_page()
+        return True  # not WebKit's own error page
 
     def policy(self, web, decision, kind):
         # Anything that isn't the node's own page opens in the browser.
         if kind in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
             uri = decision.get_navigation_action().get_request().get_uri()
             if not uri.startswith('http://127.0.0.1:') and not uri.startswith('about:') and not uri.startswith('data:'):
-                subprocess.Popen(['xdg-open', uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.open_outside(uri)
                 decision.ignore()
                 return True
         return False
+
+    def new_window(self, web, action):
+        # window.open() (the sign-in button) comes here, not through decide-policy.
+        self.open_outside(action.get_request().get_uri())
+        return None  # no second Waffles window
+
+    def open_outside(self, uri):
+        subprocess.Popen(['xdg-open', uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def show_year(self):
+        # The year on WhatsApp plays in our own window (ui/src/wrapped.js). The page may
+        # still be loading: ask until it is there, for ten seconds.
+        self.open_window()
+        if self.web is None:
+            return  # no WebKit here: the page is in the browser
+        left = [40]
+
+        def ask():
+            left[0] -= 1
+            self.web.run_javascript('window.wafflesWrapped ? (document.querySelector(".wrapped") || window.wafflesWrapped(), document.title = "Waffles year") : 0', None, None)
+            return left[0] > 0 and self.web.get_title() != 'Waffles year'
+        GLib.timeout_add(250, ask)
 
     def toggle_agent(self):
         h = self.last
@@ -414,7 +507,7 @@ class App:
     def about(self):
         n = read('update-note.json', {}) or {}
         notes = n.get('notes') or []
-        self.dialog('About Waffles (alpha)', f"Waffles (alpha) {((self.last or {}).get('version') or '')}" + ('\n\nWhat changed last:\n' + '\n'.join('• ' + x for x in notes) if notes else ''))
+        self.dialog('About Waffles', f"Waffles {((self.last or {}).get('version') or '')}" + ('\n\nWhat changed last:\n' + '\n'.join('• ' + x for x in notes) if notes else ''))
 
     def quit(self):
         d = Gtk.MessageDialog(transient_for=self.window, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text='Keep Waffles running?')
@@ -439,7 +532,7 @@ def restart_self():
 def write_autostart():
     os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
     with open(AUTOSTART, 'w') as f:
-        f.write(f'[Desktop Entry]\nType=Application\nName=Waffles (alpha)\nExec={os.path.join(HOME, "bin", "waffles-app")} --background\nIcon=waffles\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n')
+        f.write(f'[Desktop Entry]\nType=Application\nName=Waffles\nExec={os.path.join(HOME, "bin", "waffles-app")} --background\nIcon=waffles\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n')
 
 
 def refresh_icon():
@@ -457,6 +550,21 @@ def refresh_icon():
         os.replace(tmp.name, icon)
     except OSError:
         pass  # A read-only icon directory shouldn't prevent launch.
+
+
+def refresh_name():
+    # The same for the app menu and autostart entries, which called the app "Waffles (alpha)" up to 0.2.4.
+    menu = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'applications', 'waffles.desktop')
+    for path in (menu, AUTOSTART):
+        try:
+            with open(path) as f:
+                old = f.read()
+            new = old.replace('Name=Waffles (alpha)\n', 'Name=Waffles\n')
+            if new != old:
+                with open(path, 'w') as f:
+                    f.write(new)
+        except OSError:
+            pass
 
 
 def main():
@@ -481,6 +589,7 @@ def main():
         return
     s.listen(4)
     refresh_icon()
+    refresh_name()
     app = App(background)
 
     def serve():

@@ -1,7 +1,5 @@
-// Can this host link WhatsApp (and Slack)? The directory-listed build
-// (WAFFLES_LISTED_BUILD=1) leaves waffles_bridge out of the MCP tools, and /chats
-// refuses `bridge` unless hosted WhatsApp is on. Then the sidebar shows no
-// connect buttons at all, rather than ones that fail.
+// Can this host link WhatsApp (and Slack)? If it has no bridge tool, the
+// sidebar shows no connect buttons at all, rather than ones that fail.
 
 // An error that means "this host has no bridge tool", not "linking failed".
 export function bridgeUnavailable(e) {

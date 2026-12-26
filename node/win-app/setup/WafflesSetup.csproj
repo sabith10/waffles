@@ -14,7 +14,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>../app.manifest</ApplicationManifest>
     <ApplicationIcon>../Waffles.ico</ApplicationIcon>
-    <Version>0.2.0</Version>
+    <!-- Version: build.sh passes the one in src/node.ts. -->
     <Product>Waffles</Product>
     <AssemblyTitle>Waffles setup</AssemblyTitle>
     <Description>Waffles setup</Description>

@@ -20,7 +20,7 @@
 #
 # Needs only Apple's Command Line Tools (swiftc, codesign, iconutil) and Bun.
 # Signing: see signing.sh (WAFFLES_SIGN_ID; a kept self-signed identity by default).
-# WAFFLES_NOTARY_PROFILE=<notarytool profile> notarizes and staples, with a Developer ID.
+# WAFFLES_NOTARY_PROFILE=<notarytool profile> notarizes and staples what a Developer ID signs.
 # WAFFLES_BUILD=<integer> sets the build number (default: the time, YYYYMMDDHHMM).
 set -eu
 cd "$(dirname "$0")/.."
@@ -33,8 +33,10 @@ MIN="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 (cd ../ui && (bun install --frozen-lockfile >/dev/null 2>&1 || bun install >/dev/null) && bun build.ts >/dev/null)
 # Always compile the node afresh: a bundle must never carry a `waffles` older than the source beside it.
 bun install --frozen-lockfile >/dev/null 2>&1 || bun install >/dev/null
+. ./telegram-app.sh
 for t in arm64 x64; do
-  bun build src/cli.ts --compile --minify --target="bun-darwin-$t" --outfile="dist/waffles-darwin-$t" >/dev/null
+  # shellcheck disable=SC2046
+  bun build src/cli.ts --compile --minify --target="bun-darwin-$t" --outfile="dist/waffles-darwin-$t" $(telegram_defines) >/dev/null
 done
 
 HOST=arm64; [ "$(uname -m)" = x86_64 ] && HOST=x64
@@ -68,17 +70,23 @@ if [ -n "$KC" ]; then
   trap restore_keychains EXIT
   case "$KEPT" in *"$KC"*) ;; *) { printf '%s\n' "$KC"; printf '%s\n' "$KEPT"; } | tr '\n' '\0' | xargs -0 security list-keychains -d user -s ;; esac
 fi
-eval "set -- $(sh "$HERE/signing.sh")"
-REAL_ID=""; case "${WAFFLES_SIGN_ID:-}" in ""|-) ;; *) REAL_ID=1 ;; esac
 # A planned change of signer (a Developer ID, say): the requirement this build also accepts updates from.
 NEXT_SIGNER="${WAFFLES_NEXT_SIGNER:-}"
+# A typo here would make every installed app refuse the next signer's updates: stop on one now.
+[ -z "$NEXT_SIGNER" ] || csreq -r "=$NEXT_SIGNER" -t >/dev/null
 
+eval "set -- $(sh "$HERE/signing.sh")"
+REAL_ID=""; case "${WAFFLES_SIGN_ID:-}" in ""|-) ;; *) REAL_ID=1 ;; esac
 for arch in arm64 x64 universal; do
   APP="$OUT/$arch/Waffles.app"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/ui"
-  NS=$(printf '%s' "$NEXT_SIGNER" | sed 's/&/\\&/g; s/"/\&quot;/g')
+  # XML first (" becomes &quot;), then every & made literal for the sed below.
+  NS=$(printf '%s' "$NEXT_SIGNER" | sed 's/"/\&quot;/g; s/&/\\&/g')
   sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s|__NEXT_SIGNER__|$NS|" "$HERE/Info.plist" > "$APP/Contents/Info.plist"
   plutil -lint "$APP/Contents/Info.plist" >/dev/null
+  if [ "$(/usr/libexec/PlistBuddy -c 'Print :WafflesNextSigner' "$APP/Contents/Info.plist")" != "$NEXT_SIGNER" ]; then
+    echo "Info.plist doesn't name the next signer as given: $NEXT_SIGNER" >&2; exit 1
+  fi
   cp "$OUT/obj/app" "$APP/Contents/MacOS/$APP_EXE"
   if [ "$arch" = universal ]; then cp "$OUT/obj/node-universal" "$APP/Contents/MacOS/waffles"; else cp "dist/waffles-darwin-$arch" "$APP/Contents/MacOS/waffles"; fi
   chmod 755 "$APP"/Contents/MacOS/*
@@ -94,12 +102,31 @@ for arch in arm64 x64 universal; do
   fi
   codesign --force "$@" --identifier "$BUNDLE_ID" "$APP"
   codesign --verify --strict --deep "$APP"
-  if [ -n "${WAFFLES_NOTARY_PROFILE:-}" ]; then
-    ditto -c -k --keepParent "$APP" "$OUT/notarize-$arch.zip"
-    xcrun notarytool submit "$OUT/notarize-$arch.zip" --keychain-profile "$WAFFLES_NOTARY_PROFILE" --wait
-    xcrun stapler staple "$APP"
-    rm -f "$OUT/notarize-$arch.zip"
-  fi
+done
+
+# Apple checks the three at the same time: one answer can take minutes.
+NOTARIZED=""
+if [ -n "$REAL_ID" ] && [ -n "${WAFFLES_NOTARY_PROFILE:-}" ]; then
+  notarize() {
+    ditto -c -k --keepParent "$OUT/$1/Waffles.app" "$OUT/notarize-$1.zip"
+    xcrun notarytool submit "$OUT/notarize-$1.zip" --keychain-profile "$WAFFLES_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$OUT/$1/Waffles.app"
+    rm -f "$OUT/notarize-$1.zip"
+  }
+  # Each in its own shell with its own set -e; `wait <pid>` gives its result.
+  (set -e; notarize arm64) & A=$!
+  (set -e; notarize x64) & X=$!
+  (set -e; notarize universal) & U=$!
+  BAD=""
+  wait "$A" || BAD="$BAD arm64"
+  wait "$X" || BAD="$BAD x64"
+  wait "$U" || BAD="$BAD universal"
+  [ -z "$BAD" ] || { echo "not notarized:$BAD" >&2; exit 1; }
+  NOTARIZED=', "notarized": true'
+fi
+
+for arch in arm64 x64 universal; do
+  APP="$OUT/$arch/Waffles.app"
   if [ "$arch" = universal ]; then
     rm -f dist/Waffles-mac.zip
     ditto -c -k --keepParent "$APP" dist/Waffles-mac.zip
@@ -110,11 +137,11 @@ for arch in arm64 x64 universal; do
 done
 rm -rf "$OUT/obj"
 
-entry() { printf '{ "file": "%s-darwin-%s.zip", "sha256": "%s", "size": %s }' "$1" "$2" "$(shasum -a 256 "dist/$1-darwin-$2.zip" | cut -d' ' -f1)" "$(stat -f %z "dist/$1-darwin-$2.zip")"; }
+entry() { printf '{ "file": "%s-darwin-%s.zip", "sha256": "%s", "size": %s%s }' "$1" "$2" "$(shasum -a 256 "dist/$1-darwin-$2.zip" | cut -d' ' -f1)" "$(stat -f %z "dist/$1-darwin-$2.zip")" "$NOTARIZED"; }
 for n in Waffles; do
   m=$(echo "$n" | tr A-Z a-z)
-  printf '{\n  "version": "%s",\n  "build": %s,\n  "minOS": "%s",\n  "name": "Waffles",\n  "notes": %s,\n  "arm64": %s,\n  "x64": %s,\n  "universal": { "file": "Waffles-mac.zip", "sha256": "%s", "size": %s }\n}\n' \
-    "$VERSION" "$BUILD" "$MIN" "$NOTES_JSON" "$(entry $n arm64)" "$(entry $n x64)" "$(shasum -a 256 dist/Waffles-mac.zip | cut -d' ' -f1)" "$(stat -f %z dist/Waffles-mac.zip)" > "dist/$m-macos.json"
+  printf '{\n  "version": "%s",\n  "build": %s,\n  "minOS": "%s",\n  "name": "Waffles",\n  "notes": %s,\n  "arm64": %s,\n  "x64": %s,\n  "universal": { "file": "Waffles-mac.zip", "sha256": "%s", "size": %s%s }\n}\n' \
+    "$VERSION" "$BUILD" "$MIN" "$NOTES_JSON" "$(entry $n arm64)" "$(entry $n x64)" "$(shasum -a 256 dist/Waffles-mac.zip | cut -d' ' -f1)" "$(stat -f %z dist/Waffles-mac.zip)" "$NOTARIZED" > "dist/$m-macos.json"
 done
 
 echo

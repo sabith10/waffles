@@ -332,10 +332,6 @@ body:has(#waffles[data-layout="compact"]), html:has(#waffles[data-layout="compac
 .pc-t small { display: block; font-size: 12px; line-height: 1.35; color: var(--mute); margin-top: 1px; }
 .pc-t.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
 .pc-t:disabled { cursor: default; opacity: .75; }
-.pc-sug { margin: 10px 0 0; padding: 9px 12px; border: 1px dashed var(--line); border-radius: 12px; font-size: 12px; color: var(--ink2); }
-.pc-sug p { margin: 0; } .pc-sug b { font-size: 13px; color: var(--ink); } .pc-sug small { color: var(--mute); }
-.pc-sug ul { margin: 4px 0 6px; padding-left: 16px; line-height: 1.4; }
-.pc-sug-who { color: var(--mute); font-size: 11.5px; margin-bottom: 4px !important; }
 .pc-note { margin: 10px 0 0; font-size: 11.5px; color: var(--mute); }
 .pc-err { margin: 8px 0 0; font-size: 12px; color: #C0392B; }
 .lk-ok { width: 40px; height: 40px; border-radius: 50%; display: inline-grid; place-items: center; }
@@ -347,6 +343,8 @@ body:has(#waffles[data-layout="compact"]), html:has(#waffles[data-layout="compac
 .lk-in:focus { border-color: #25D366; box-shadow: 0 0 0 3px rgba(37, 211, 102, .18); }
 .lk-help { margin: 0; font-size: 12px; line-height: 1.4; color: var(--mute); }
 .lk-err { color: #C53030; }
+.lk-qr { display: block; width: 216px; height: 216px; margin: 4px auto 10px; padding: 8px; background: #FFFFFF; border-radius: 10px; }
+.lk-tg { display: grid; gap: 10px; padding: 6px 2px 2px; }
 .lk-go { margin-top: 6px; align-self: stretch; padding: 11px; font-size: 14px; }
 .lk-alt { display: block; margin: 10px auto 0; font-size: 12.5px; }
 
@@ -474,6 +472,11 @@ small.pl-url { color: var(--mute); }
 .attach-btn { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border: 0; background: transparent; color: var(--mute); border-radius: 50%; margin: 0 2px 0 -8px; }
 .attach-btn:hover { color: var(--ink); background: var(--hover); }
 .at-th { width: 56px; height: 56px; flex: none; object-fit: cover; border-radius: 10px; background: var(--hover); }
+.ph { display: block; width: 240px; max-width: 100%; height: 180px; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: var(--hover); cursor: zoom-in; }
+.ph:empty { cursor: default; }
+.ph:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.ph img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ph.small img { filter: blur(3px); transform: scale(1.05); }
 .at-cap { padding: 6px 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .viewer { position: absolute; inset: 0; z-index: 50; background: rgba(0,0,0,.86); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   padding: calc(16px + var(--sa-t, 0px)) 16px calc(16px + var(--sa-b, 0px)); }
@@ -526,13 +529,6 @@ small.pl-url { color: var(--mute); }
 .pc-audit time { color: var(--mute); font-size: 10.5px; }
 
 /* No desktop app yet: the one card that suggests it (dismissable). */
-.dk-nudge { margin: 4px 4px 8px; padding: 10px 12px; border-radius: 12px; background: var(--sand); border: 1px solid var(--warm-line); display: grid; gap: 4px; line-height: 1.35; }
-.dk-nudge b { font-size: 13px; color: var(--ink); }
-.dk-nudge span { font-size: 12px; color: var(--ink2, #444); }
-.dk-nudge .dk-acct b { font: inherit; font-weight: 600; letter-spacing: 0; color: inherit; }
-.dk-row { display: flex; gap: 8px; margin-top: 4px; }
-.dk-go { border: 0; border-radius: 999px; padding: 6px 12px; background: var(--accent); color: var(--accent-ink); font: 600 12px/1 var(--sans); cursor: pointer; }
-.dk-no { border: 0; background: transparent; color: var(--mute); font-size: 12px; cursor: pointer; }
 
 /* ═════════ Letter White ═════════
    White surfaces, hairline dividers and offset shadows on callouts.
@@ -647,7 +643,6 @@ body { font-size: 13.5px; color: var(--ink); }
 .pc-t b { font-size: 14px; }
 .pc-t.on { background: var(--sand); border-color: transparent; box-shadow: inset 3px 0 0 var(--oxblood); border-radius: 2px 8px 8px 2px; }
 .pc-t.on b { color: var(--ink); }
-.pc-sug { border: 1px dashed var(--line2); border-radius: 8px; background: var(--plate2); }
 .pc-agent { border-top: 3px double var(--line); padding-top: 14px; }
 .pc-s { border: 1px solid var(--line2); border-radius: 99px; font-size: 12.5px; color: var(--ink); padding: 5px 12px; }
 .pc-s.on { background: var(--ink); color: #FFFFFF; border-color: var(--ink); }
@@ -667,12 +662,6 @@ body { font-size: 13.5px; color: var(--ink); }
 /* the always-on agent's digest and the desktop app nudge: warm cards */
 .digest { border: 1px solid var(--warm-line); border-radius: 12px; background: var(--plate2); margin: 4px 4px 10px; }
 .dg-head { font-size: 13px; color: var(--ink); }
-.dk-nudge { margin: 4px 4px 10px; padding: 13px 14px; border-radius: 12px; background: var(--sand); border: 1px solid var(--warm-line); gap: 5px; }
-.dk-nudge b { font: 400 18px/1.2 var(--display); letter-spacing: -.03em; color: var(--ink); }
-.dk-nudge span { font-size: 12.5px; color: var(--ink2); line-height: 1.4; }
-.dk-row { margin-top: 6px; align-items: center; }
-.dk-go { border-radius: 6px; padding: 9px 14px; background: var(--midnight); color: white; font: 400 16px/1 var(--display); }
-.dk-go:hover { background: var(--accent-hover); }
 
 /* starting a chat */
 .welcome { padding: 20px 8px 8px; }
@@ -704,7 +693,7 @@ body { font-size: 13.5px; color: var(--ink); }
 .wa-btn { border-radius: 6px; }
 
 /* Letter White: keep emphasis in introductions and status, away from messages. */
-:is(.gate-lede,.gate-h,.wl-t,.dk-nudge) em { color:var(--oxblood); font-style:italic; }
+:is(.gate-lede,.gate-h,.wl-t) em { color:var(--oxblood); font-style:italic; }
 .gate-in { width:min(396px,100%); }
 .gate-t { border:0; padding:0; }
 .gate-t svg { width:128px; }
@@ -721,8 +710,7 @@ body { font-size: 13.5px; color: var(--ink); }
 .li-sub { margin-top:4px; }
 .wl-t { font-size:26px; }
 .wl-s { font-size:14px; line-height:1.45; text-wrap:pretty; }
-.dk-nudge,.digest,.prop { box-shadow:3px 3px var(--stack-edge),6px 6px var(--stack-base); margin-bottom:14px; }
-.dk-nudge b { font-size:21px; }
+.digest,.prop { box-shadow:3px 3px var(--stack-edge),6px 6px var(--stack-base); margin-bottom:14px; }
 .prop-t b { color:var(--ink); }
 .notice { width:max-content; }
 .list:has(.menu:not([hidden])) .wl-inv { visibility:hidden; }
@@ -730,6 +718,9 @@ body { font-size: 13.5px; color: var(--ink); }
 #waffles:not([data-layout="compact"]) .notice { top:70px; bottom:auto; }
 :root[data-shell="mac"] #waffles[data-layout="full"] .ch { min-height:68px; padding-top:18px; }
 :root[data-shell="mac"] #waffles:not([data-layout="compact"]) .notice { top:104px; }
+/* Under the header, which sits lower there: the button that opened a menu stays in reach to close it. */
+:root[data-shell="mac"] #waffles[data-layout="full"] .menu { top:92px; max-height:calc(100% - 110px); }
+:root[data-shell="mac"] #waffles[data-layout="panel"] .menu { top:76px; max-height:calc(100% - 94px); }
 .msgs-in:has(> .empty:only-child) { justify-content:center; }
 .msgs-in > .empty { font:400 21px/1.25 var(--display); letter-spacing:-.035em; color:var(--ink); }
 
@@ -805,12 +796,16 @@ body { font-size: 13.5px; color: var(--ink); }
 .s-talking:has(.agent-step) .as-line { display: none; }
 
 /* choosing chats (chats-picker.js) */
+.gp { display: flex; flex-direction: column; }
+.gp-body { display: flex; flex-direction: column; min-height: 0; }
 .gp-lede { margin: 0 0 10px; font-size: 12.5px; color: var(--ink2); line-height: 1.4; }
 .gp .gp-q { width: 100%; box-sizing: border-box; padding: 8px 10px; font: 13px/1.3 var(--sans); margin-bottom: 8px; }
 .gp-quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .gp-q-b { border: 1px solid var(--line2); background: #FFFFFF; color: var(--ink); border-radius: 99px; font: 500 12px/1 var(--sans); padding: 6px 10px; }
 .gp-q-b:hover { border-color: var(--ink); }
 .gp-n { font-size: 11.5px; color: var(--mute); margin: 0 0 6px; }
+/* In a short window the list gives way, so the buttons stay in view. */
+.gp-body .gp-list { min-height: 96px; }
 .gp-list { max-height: 330px; overflow-y: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .gp-row { width: 100%; display: flex; align-items: center; gap: 10px; border: 0; background: transparent; padding: 8px 6px; text-align: left; border-radius: 6px; color: var(--ink); }
 .gp-row:hover { background: var(--hover); }
@@ -820,9 +815,11 @@ body { font-size: 13.5px; color: var(--ink); }
 .gp-b b { font: 500 13.5px/1.3 var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gp-b small { font-size: 11.5px; color: var(--mute); }
 .gp-row time { flex: none; font: 11px/1 var(--mono); color: var(--mute); }
+.gp-k { padding: 10px 6px 4px; font-size: 11.5px; color: var(--mute); }
 .gp-none { font-size: 12.5px; color: var(--mute); padding: 10px 6px; margin: 0; }
-.gp-warn { font-size: 12px; color: var(--ink2); background: var(--sand); border-radius: 8px; padding: 8px 10px; margin: 10px 0 0; line-height: 1.4; }
-.gp-a { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.gp-warn { font-size: 12px; color: var(--ink2); background: var(--sand); border-radius: 8px; padding: 8px 10px; margin: 0; line-height: 1.4; flex: 1; }
+/* Tall enough for the warning, so the list above doesn't move when it appears. */
+.gp-a { display: flex; gap: 10px; align-items: center; margin-top: 12px; min-height: 67px; }
 .gp-a .btn-dark { padding: 9px 18px; font-size: 13px; }
 .gp-inline { padding: 4px 6px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .gp-inline .gp-list { max-height: 240px; }
@@ -830,3 +827,84 @@ body { font-size: 13.5px; color: var(--ink); }
 .mn-sub { width: 100%; display: flex; align-items: baseline; gap: 8px; border: 0; background: transparent; padding: 2px 8px 8px 50px; text-align: left; font: 500 12px/1.3 var(--sans); color: var(--ink); text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 3px; }
 .mn-sub small { color: var(--mute); text-decoration: none; font-weight: 400; }
 .mn-sub:hover { text-decoration-color: var(--ink); }
+
+/* The desktop app's own window (desktop.js): the update bar over the list, and Settings behind the gear. */
+.ib[hidden], .upd[hidden] { display: none; }
+.upd { flex: none; display: flex; align-items: center; gap: 10px; margin: 6px 14px 8px; padding: 10px 10px 10px 12px; border-radius: 8px; background: var(--sand); box-shadow: 0 0 0 1px var(--warm-line); }
+.ub-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ub-t b { font-size: 13px; font-weight: 600; color: var(--ink); }
+.ub-t small { font-size: 11.5px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upd .btn-dark, .ds-up .btn-dark, .ds-up .btn-line { flex: none; white-space: nowrap; }
+.ds-row { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; background: transparent; padding: 8px; border-radius: 8px; text-align: left; }
+.ds-row:hover { background: var(--hover); }
+.ds-row.ds-soon, .ds-row.ds-soon:hover { background: transparent; color: var(--mute); }
+.ds-soon small { flex: none; font-size: 11.5px; }
+.ds-row.ds-sub { padding: 5px 8px 5px 24px; }
+.ds-row.ds-sub b { font-weight: 400; }
+.ds-row.ds-first, .ds-up { position: relative; margin-top: 11px; }
+.ds-row.ds-first::before, .ds-up::before { content: ""; position: absolute; left: 8px; right: 8px; top: -6px; border-top: 1px solid var(--line); }
+.ds-sw { flex: none; position: relative; width: 32px; height: 19px; border-radius: 10px; background: #C9CCD2; transition: background .15s; }
+.ds-sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
+[aria-checked="true"] > .ds-sw { background: var(--accent); }
+[aria-checked="true"] > .ds-sw::after { transform: translateX(13px); }
+.ds-row:focus-visible, .btn-line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ds-up { display: flex; align-items: center; gap: 10px; padding: 8px; }
+.btn-line { border: 1px solid var(--line2); background: transparent; color: var(--ink); border-radius: 6px; font-weight: 500; font-size: 12.5px; padding: 5px 11px; }
+.btn-line:hover:not(:disabled) { background: var(--hover); }
+.btn-line:disabled { color: var(--mute); }
+@media (prefers-reduced-motion: reduce) { .ds-sw, .ds-sw::after { transition: none; } }
+
+/* ───────── Waffles Wrapped (wrapped.js): the window becomes the card ───────── */
+.wrapped { position: fixed; inset: 0; z-index: 60; overflow: hidden; display: grid; grid-template-columns: minmax(44px, 1fr) auto minmax(44px, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; align-items: center;
+  padding: 40px 20px 18px; background: var(--wr-bg, var(--midnight)); color: var(--wr-ink, #fff3dc); transition: background-color .45s ease; outline: 0; user-select: none; -webkit-user-select: none; cursor: default; }
+.wr-bar { grid-column: 1 / -1; grid-row: 1; display: flex; gap: 5px; padding: 0 44px 8px 0; }
+.wr-bar i { flex: 1; height: 3px; border-radius: 2px; background: currentColor; opacity: .22; transition: opacity .3s; }
+.wr-bar i.on { opacity: 1; }
+.wr-x { position: absolute; top: 24px; right: 14px; width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: inherit; }
+.wr-go { width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: inherit; }
+.wr-prev { grid-column: 1; grid-row: 2; justify-self: start; } .wr-next { grid-column: 3; grid-row: 2; justify-self: end; }
+.wr-go:disabled { visibility: hidden; }
+.wr-x:hover, .wr-go:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.wr-card { grid-column: 1 / -1; grid-row: 2; position: relative; align-self: stretch; }
+/* The SVG centres its card in whatever room there is; what it draws past the card's edges shows too. */
+/* The window is the background here; the card's own would show as a box while the colours change. */
+.wr-card svg > rect { fill: none; }
+/* (not the logo, an svg inside it) */
+.wr-card > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.wr-foot { grid-column: 1 / -1; grid-row: 3; min-height: 46px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; font: 400 14px/1.4 var(--sans); }
+.wr-note { flex-basis: 100%; text-align: center; opacity: .85; }
+.wr-ic { width: 46px; height: 46px; display: grid; place-items: center; border: 0; border-radius: 50%; background: color-mix(in srgb, currentColor 13%, transparent); color: inherit; }
+.wr-ic:hover { background: color-mix(in srgb, currentColor 24%, transparent); }
+.wr-said { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); white-space: nowrap; pointer-events: none; border-radius: 18px; background: var(--wr-ink); color: var(--wr-bg); }
+.wr-said:not(:empty) { padding: 8px 16px; }
+.wr-done { height: 46px; padding: 0 20px; border: 0; border-radius: 23px; background: var(--wr-ink); color: var(--wr-bg); font: 500 15px var(--sans); }
+.wr-done:hover { background: var(--wr-ink); opacity: .88; }
+.wr-go, .wr-foot { position: relative; z-index: 1; }
+.wrapped button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.wr-msg { grid-column: 1 / -1; grid-row: 2; text-align: center; padding: 0 24px; }
+.wr-msg p { font: 400 34px/1.2 "Waffles Serif", Georgia, serif; margin: 0 0 10px; }
+.wr-msg small { display: block; font: 400 15px/1.5 var(--sans); max-width: 44ch; margin: 0 auto; }
+/* In: the question, the answer, the rest, while the bottom is knitted. */
+@keyframes wr-up { from { opacity: 0; transform: translateY(26px); } }
+@keyframes wr-knit { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wr-grow { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+.wr-card .wk { animation: wr-up .5s .1s cubic-bezier(.2,.7,.2,1) backwards; }
+.wr-card .wb { animation: wr-up .7s .45s cubic-bezier(.2,.7,.2,1) backwards; }
+.wr-card .wl { animation: wr-up .6s 1s cubic-bezier(.2,.7,.2,1) backwards; }
+.wr-card .wr { animation: wr-up .5s calc(.35s + var(--i) * .16s) cubic-bezier(.2,.7,.2,1) backwards; }
+.wr-card .wn { animation: wr-knit .7s calc(.3s + var(--i) * .13s) ease-in-out backwards; }
+.wr-card .wc { animation: wr-grow .5s calc(1.1s + var(--i) * .03s) ease-out backwards; }
+.shot .wr-card * { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { .wrapped, .wr-card * { animation: none !important; transition: none !important; } }
+
+/* The way in: a knitted banner over the chat list, in December and January. */
+.year { flex: none; position: relative; margin: 8px 14px 10px; border-radius: 10px; overflow: hidden; color: #fff3dc; background: var(--oxblood) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 37 27'%3E%3Cpath fill='%238a2623' d='M0 0l16.5 13.5v23l-16.5-13.5zM35 0l-16.5 13.5v23l16.5-13.5zM0-27l16.5 13.5v23l-16.5-13.5zM35-27l-16.5 13.5v23l16.5-13.5z'/%3E%3C/svg%3E") 0 100% / 14px auto repeat-x; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 37 27'%3E%3Cpath fill='%238a2623' d='M0 0l16.5 13.5v23l-16.5-13.5zM35 0l-16.5 13.5v23l16.5-13.5zM0-27l16.5 13.5v23l-16.5-13.5zM35-27l-16.5 13.5v23l16.5-13.5z'/%3E%3C/svg%3E"), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 37 27'%3E%3Cpath fill='%238a2623' d='M0 0l16.5 13.5v23l-16.5-13.5zM35 0l-16.5 13.5v23l16.5-13.5zM0-27l16.5 13.5v23l-16.5-13.5zM35-27l-16.5 13.5v23l16.5-13.5z'/%3E%3C/svg%3E"); background-position: 0 100%, 0 calc(100% - 10px); }
+.year[hidden] { display: none; }
+.yr-go { display: block; width: 100%; padding: 14px 44px 34px 16px; border: 0; background: transparent; color: inherit; text-align: left; }
+.yr-go b { display: block; font: 400 21px/1.2 "Waffles Serif", Georgia, serif; }
+.yr-go small { display: block; margin-top: 3px; font: 400 13px/1.4 var(--sans); color: #edc8b6; }
+.year:hover { background-color: #651211; }
+.yr-x { position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: #edc8b6; }
+.yr-x:hover { color: #fff3dc; background: rgba(255,243,220,.14); }
+.yr-x svg { width: 13px; height: 13px; }
+.year button:focus-visible { outline: 2px solid #fff3dc; outline-offset: -4px; }

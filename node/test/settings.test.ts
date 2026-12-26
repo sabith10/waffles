@@ -20,7 +20,7 @@ import { localToken, saveConfig } from '../src/paths'
 import { chooseHarness, detectHarnesses, type Detection } from '../src/agent/detect'
 import { CODEX_DISABLE, claudeArgs, codexArgs, parseCodexEvents, scriptedHarness, type TurnRun } from '../src/agent/harness'
 import { DEFAULT_SETTINGS } from '../src/agent/rules'
-import { migrateSettings, renameSources } from '../src/agent/state'
+import { migrateSettings } from '../src/agent/state'
 import { fakeServer, type FakeServer } from './fake-server'
 
 delete process.env.WAFFLES_SERVER
@@ -233,7 +233,7 @@ beforeAll(async () => {
   det = { at: Date.now(), clis: [cli({ name: 'claude', plan: 'pro' }), cli({ name: 'codex', plan: 'ChatGPT' })] }
   const scripted = scriptedHarness(() => {}, async () => ({}))
   node = await startNode({
-    home, readingMs: 50, bridges: { whatsapp: false }, relationships: { whatsappDir: false },
+    home, readingMs: 50, bridges: { whatsapp: false },
     agentRuntime: { harness: (name) => (name === 'claude' || name === 'codex' ? { ...scripted, name } : null), detect: async () => ({ ...det, at: Date.now() }), debounceScale: 0, tickMs: 1e9 },
   })
   api = startApi({ node, token: localToken(home), port: 0, home })
