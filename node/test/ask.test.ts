@@ -84,6 +84,14 @@ describe('an answer', () => {
     // Its token is no use once it is over.
     expect((await post({ 'x-waffles-turn': token }, 'agent_tool', { tool: 'inbox' })).error).toBeTruthy()
   })
+  test('it says it looked through chats only when it did', async () => {
+    engine = async (_i, _t, on) => { on({ tool: 'something of its own' }); on({ text: 'Lima.' }) }
+    await node.call('ask', { op: 'send', engine: 'claude', text: 'capital of Peru?' })
+    expect((await settled()).steps).toEqual([])
+    engine = async (_i, t, on) => { await post({ 'x-waffles-turn': t.token }, 'agent_tool', { tool: 'inbox' }); on({ text: 'Nothing new.' }) }
+    await node.call('ask', { op: 'send', engine: 'claude', text: 'anything new?' })
+    expect((await settled()).steps).toEqual(['Looking through your chats'])
+  })
   test('a draft waits for the person; nothing is sent', async () => {
     const sent = ((await node.call('read', { chat })) as any).messages.length
     engine = async (_i, t, on) => {
