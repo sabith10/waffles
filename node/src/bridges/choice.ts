@@ -100,9 +100,10 @@ export function chatChoice(o: { network: string; kv: Kv; optIn?: boolean; now?: 
         if (g && (!!g.muted !== !!s.muted || !!g.archived !== !!s.archived)) { seen.set(s.id, { ...g, muted: !!s.muted, archived: !!s.archived }); seenDirty = true }
         return isConnected(s.id)
       })
+      const reactions = b.reactions?.filter((r) => isConnected(r.chat))
       saveSeen()
-      if (messages.length === b.messages.length && updates?.length === b.updates?.length && chats?.length === b.chats?.length) return b
-      return { ...b, messages, ...(updates ? { updates } : {}), ...(chats ? { chats } : {}) }
+      if (messages.length === b.messages.length && reactions?.length === b.reactions?.length && updates?.length === b.updates?.length && chats?.length === b.chats?.length) return b
+      return { ...b, messages, ...(updates ? { updates } : {}), ...(reactions ? { reactions } : {}), ...(chats ? { chats } : {}) }
     },
 
     // Every chat known: the bridge's list, what passed by, what is in the

@@ -134,7 +134,7 @@ export function defaultFirefoxWaStore(env = process.env): string | null {
   return null
 }
 
-export const WA_STORES = ['message', 'chat', 'contact', 'group-metadata'] as const
+export const WA_STORES = ['message', 'chat', 'contact', 'group-metadata', 'reactions'] as const
 export type WaStore = (typeof WA_STORES)[number]
 
 // Firefox's object_data is a WITHOUT ROWID table, so there is no SQLite rowid
@@ -193,6 +193,18 @@ export class FirefoxWaIdb {
         try { value = decodeStructuredClone(Buffer.from(snappyDecompress(r.data))) } catch { continue }
         yield { key: Buffer.from(r.key), value }
       }
+    } finally { db.close() }
+  }
+
+  // The records whose string key (plain ASCII) starts with `prefix`, by the
+  // database's own index. Firefox writes a string key as 0x30, then each ASCII
+  // character one higher.
+  startingWith(store: WaStore, prefix: string): unknown[] {
+    const db = this.openDb('model-storage')
+    try {
+      const from = Buffer.concat([Buffer.from([0x30]), Buffer.from(prefix, 'latin1').map((c) => c + 1)])
+      const rows = db.query('SELECT data FROM object_data WHERE object_store_id = (SELECT id FROM object_store WHERE name = ?) AND key >= ? AND key < ?').all(store, from, Buffer.concat([from, Buffer.from([0xff])])) as { data: Uint8Array | null }[]
+      return rows.flatMap((r) => { try { return r.data?.length ? [decodeStructuredClone(Buffer.from(snappyDecompress(r.data)))] : [] } catch { return [] } })
     } finally { db.close() }
   }
 

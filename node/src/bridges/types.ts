@@ -86,6 +86,10 @@ export type BridgedMessage = {
   attachment?: { type: 'link' | 'file' | 'event'; title: string; subtitle?: string; url?: string }
 }
 
+// Who reacted to a message, and with what: all of it, each time (none left: `by` is empty).
+// In `by`, '' is the owner; anyone else is a bridged person's id, with their name in `people`.
+export type BridgedReactions = { chat: string; id: string; by: Record<string, string[]>; people: BridgedPerson[] }
+
 export type BridgedPhoto = { data: Uint8Array; mime: string; preview?: boolean }
 
 // What the network itself says about a chat: its own unread count (so a chat
@@ -111,6 +115,7 @@ export type BridgeBatch = {
   updates?: BridgedMessage[] // messages handed over before whose words changed since (an edit, a caption that came later), or that had no words then
   filled?: boolean // `updates` are words that could not be read before (a key that came later), not edits
   removed?: string[] // message ids that were deleted
+  reactions?: BridgedReactions[] // to messages handed over before, or in this batch
   chats?: BridgedChatState[]
 }
 

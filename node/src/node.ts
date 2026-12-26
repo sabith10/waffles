@@ -841,7 +841,7 @@ export async function startNode(opts: NodeOpts) {
     if (raw.network === 'whatsapp') watchCodes(kept.messages)
     // Whatever network it came from, no token-shaped string goes further (./redact.ts).
     const b = redactBatch(kept)
-    const count = b.messages.length + (b.updates?.length || 0) + (b.removed?.length || 0) + (b.chats?.length || 0)
+    const count = b.messages.length + (b.updates?.length || 0) + (b.removed?.length || 0) + (b.reactions?.length || 0) + (b.chats?.length || 0)
     if (!count) return true
     try {
       announce(store.tx(() => ingest(b, myId)))
@@ -854,6 +854,7 @@ export async function startNode(opts: NodeOpts) {
       for (const m of b.messages) each({ messages: [m] })
       for (const m of b.updates || []) each({ updates: [m] })
       for (const id of b.removed || []) each({ removed: [id] })
+      for (const r of b.reactions || []) each({ reactions: [r] })
       for (const c of b.chats || []) each({ chats: [c] })
     }
     return true
@@ -994,6 +995,21 @@ export async function startNode(opts: NodeOpts) {
       store.putMessage(next)
       if (!quiet) note({ type: 'message_update', chatId: next.chatId, message: next })
     }
+    // Reactions there, shown here. The first time brings years of them: then one reload, not an event each.
+    const many = (b.reactions?.length || 0) > 20
+    let reacted = 0
+    for (const r of b.reactions || []) {
+      const copy = `${r.id}~${r.chat}` // a second copy of one message (a broadcast), as in `take`
+      const had = store.chatOfMessage(r.id) === r.chat ? store.message(r.id) : store.message(copy)
+      if (!had || had.via !== b.network || had.deleted) continue
+      const reactions = Object.fromEntries(Object.entries(r.by).map(([emoji, who]) => [emoji, who.map((id) => id || myId)]))
+      if (JSON.stringify(had.reactions || {}) === JSON.stringify(reactions)) continue
+      for (const p of r.people) person(p, many)
+      const next: Json = { ...had, reactions }
+      store.putMessage(next)
+      reacted++
+      if (!many) note({ type: 'message_update', chatId: next.chatId, message: next })
+    }
     // The network's own unread count and archive flag: read on the phone, read here.
     // Muted and "marked as unread" too, so the chat shows what the network's own app shows (./unread.ts).
     for (const s of b.chats || []) {
@@ -1009,7 +1025,7 @@ export async function startNode(opts: NodeOpts) {
       if (e.dirty) store.putChat(e.chat, e.lastTs)
       if (e.settle && (!bulk || e.live)) note({ type: 'chat_update', chatId: e.chat.id, chat: e.chat })
     }
-    if (bulk) note({ type: 'resync', reason: 'history', network: b.network })
+    if (bulk || (many && reacted)) note({ type: 'resync', reason: 'history', network: b.network })
     if (bulk && !b.history) lateHistory.set(b.network, Date.now())
     return outs
   }
@@ -1399,7 +1415,7 @@ export async function startNode(opts: NodeOpts) {
             ...(m.attachment ? { attachment: (({ thumb, ...a }) => (thumb ? { ...a, hasThumb: true } : a))(m.attachment) } : {}),
             ...(hasPhoto(m) ? { photo: true } : {}),
             ...(m.replyTo ? { replyTo: m.replyTo } : {}),
-            ...(Object.keys(m.reactions || {}).length ? { reactions: m.reactions } : {}),
+            ...(Object.keys(m.reactions || {}).length ? { reactions: chat.transport === 'waffles' ? m.reactions : Object.fromEntries(Object.entries(m.reactions as Record<string, string[]>).map(([e, who]) => [e, who.map((id) => (id === myId ? `${name(id)} (you)` : name(id)))])) } : {}),
             ...(m.assistedBy ? { assistedBy: m.assistedBy } : {}),
             ...(m.edited ? { edited: true } : {}),
             ...(m.deleted ? { deleted: true } : {}),

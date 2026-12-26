@@ -78,12 +78,13 @@ function wire2Fields(b: Buffer): Map<number, Buffer> {
 
 // A field's bytes as message text, or null when it is binary, a media blob, or
 // carries control characters (i.e. not something the person typed).
-function asText(buf: Buffer | undefined): string | null {
+// `anyWords`: from the field that is only ever the message's own text, so "😂" and "??" count too.
+function asText(buf: Buffer | undefined, anyWords = false): string | null {
   if (!buf || buf.length === 0) return null
   let s: string
   try { s = new TextDecoder('utf-8', { fatal: true }).decode(buf) } catch { return null }
   const t = s.trim()
-  if (!t || !/[\p{L}\p{N}]/u.test(t) || isMediaBlob(t)) return null
+  if (!t || !(anyWords || /[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(t)) || isMediaBlob(t)) return null
   for (const ch of t) { const c = ch.codePointAt(0)!; if (c < 32 && c !== 9 && c !== 10 && c !== 13) return null }
   return t
 }
@@ -95,7 +96,7 @@ export function extractText(pt: Buffer): string[] {
   const w1 = top.get(1)
   const content = w1 && looksLikeProto(w1) ? wire2Fields(w1) : top
   const parts: string[] = []
-  const body = asText(content.get(1)); if (body) parts.push(body)
+  const body = asText(content.get(1), content !== top); if (body) parts.push(body)
   const caption = asText(content.get(3)); if (caption && caption !== body) parts.push(caption)
   return parts
 }

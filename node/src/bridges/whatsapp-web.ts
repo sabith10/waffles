@@ -23,11 +23,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeStructuredClone, defaultFirefoxWaStore, FirefoxWaIdb, type MsgRowOpaque, type WaStore } from '../lib/firefox-idb'
+import { FirefoxWaMedia } from '../lib/firefox-cache'
+import { pictureMime } from '../lib/picture'
 import { decryptOpaque, looksLikeProto, messageText } from '../lib/wa-ear'
+import { thumbOf } from '../lib/wa-key'
 import { parseExport, type ArchiveMessage } from '../lib/wa-archive'
 import { writePrivate } from '../paths'
 import type { ChatInfo } from './choice'
-import type { Bridge, BridgeBatch, BridgedChatState, BridgedMessage, BridgedPerson, BridgeStatus } from './types'
+import type { Bridge, BridgeBatch, BridgedChatState, BridgedMessage, BridgedPerson, BridgedPhoto, BridgedReactions, BridgeStatus } from './types'
 import { normJid, parseMsgKey } from './whatsapp-windows'
 
 export const WA_WEB_NOTE = 'WhatsApp Web in Firefox, with message text: decrypted locally with a key captured once from your own session. Read-only.'
@@ -51,7 +54,8 @@ class BridgeError extends Error { constructor(public code: string, message: stri
 
 // `cursor` is the highest WhatsApp `rowId` handed over (Firefox's object_data
 // has no SQLite rowid to follow); `cursorTs` the newest message time (s).
-type State = { enabled?: boolean; cursor?: number; cursorTs?: number; imported?: { at: number; messages: number; chats: number }; account?: string | null }
+// `symbols`: messages with no letter or number in them ("😂") have been handed over; they once came as "[Message]".
+type State = { symbols?: boolean; enabled?: boolean; cursor?: number; cursorTs?: number; imported?: { at: number; messages: number; chats: number }; account?: string | null }
 type KeyFile = { key: string; bits: number; importedAt: number }
 type Named = { name?: string; shortName?: string; pushname?: string; verifiedName?: string; displayNameLID?: string; phoneNumber?: string; subject?: string; unread?: number; archive?: boolean }
 
@@ -106,6 +110,7 @@ export class WhatsAppWebBridge implements Bridge {
   private retry = false
   private names = { contact: new Map<string, Named>(), 'group-metadata': new Map<string, Named>(), chat: new Map<string, Named>() }
   private chatsSent = false
+  private reactionsSent = new Map<string, string>() // message → its reactions as last handed over
 
   constructor(private opts: WhatsAppWebOptions) {
     this.dir = join(opts.home, 'bridges', 'whatsapp-web')
@@ -153,7 +158,7 @@ export class WhatsAppWebBridge implements Bridge {
 
   // ── Status ──────────────────────────────────────────────────────────────────
   current(): BridgeStatus {
-    return { ...this.st, available: !!this.storeDir && existsSync(join(this.storeDir, 'idb')), problem: this.st.error?.code ?? null, import: this.st.importing ?? null, ...(this.state.imported ? { imported: this.state.imported } : {}) }
+    return { ...this.st, photos: true, available: !!this.storeDir && existsSync(join(this.storeDir, 'idb')), problem: this.st.error?.code ?? null, import: this.st.importing ?? null, ...(this.state.imported ? { imported: this.state.imported } : {}) }
   }
   async status() { return this.current() }
   private setStatus(patch: Partial<BridgeStatus>) {
@@ -278,6 +283,8 @@ export class WhatsAppWebBridge implements Bridge {
       this.loadNames(idb)
       const changed = new Set<string>()
       n = needsImport ? await this.importHistory(idb, changed) : this.readNew(idb, changed)
+      if (!this.retry && !this.state.symbols) this.sendSymbols(idb)
+      if (!this.retry) this.syncReactions(idb)
       if (!this.retry) { this.syncChats(needsImport ? null : changed); this.lastStamp = stamp }
       if (!this.st.connected || this.st.error || this.st.waiting) this.setStatus({ connected: true, error: null, waiting: null })
     } catch (e) {
@@ -337,6 +344,71 @@ export class WhatsAppWebBridge implements Bridge {
     if ((messages.length || removed.length) && !this.deliver({ network: 'whatsapp', messages, ...(removed.length ? { removed } : {}) })) { this.retry = true; return 0 }
     this.saveState({ cursor: top, cursorTs: topTs })
     return messages.filter((m) => !m.history).length
+  }
+
+  // Once, for a store read before these were understood: the node puts the words in where it has "[Message]".
+  private sendSymbols(idb: FirefoxWaIdb) {
+    const messages: BridgedMessage[] = []
+    for (const r of idb.records('message')) {
+      const v = r.value as any
+      if (v?.type !== 'chat' && v?.type !== 'extended_text') continue
+      const m = this.toBridged(v, true)
+      if (m?.text && m.text !== '[Message]' && !/[\p{L}\p{N}]/u.test(m.text)) messages.push(m)
+    }
+    if (messages.length && !this.deliver({ network: 'whatsapp', messages, history: true })) { this.retry = true; return }
+    this.saveState({ symbols: true })
+  }
+
+  // Each reaction is a record of its own: who, to which message, and the emoji ('' once taken back).
+  private syncReactions(idb: FirefoxWaIdb) {
+    const now = new Map<string, BridgedReactions>()
+    const rows = [...idb.records('reactions')].map((r) => r.value as any).sort((a, b) => (a?.timestamp || 0) - (b?.timestamp || 0))
+    for (const v of rows) {
+      const to = parseMsgKey(jidOf(v?.parentMsgKey)), own = parseMsgKey(jidOf(v?.msgKey))
+      const who = normJid(jidOf(v?.senderUserJid))
+      if (!to || !who || typeof v.reactionText !== 'string') continue
+      const jid = normJid(to.chat)
+      if (!isDm(jid) && !isGroup(jid)) continue
+      const chat = `wa:${jid}`, id = `wa:${to.stanza}`, at = `${chat} ${id}`
+      let r = now.get(at)
+      if (!r) now.set(at, (r = { chat, id, by: {}, people: [] }))
+      const person = own?.fromMe ? null : this.person(who)
+      const from = person?.id ?? ''
+      // One reaction each: a later one replaces it.
+      for (const e of Object.keys(r.by)) { r.by[e] = r.by[e].filter((x) => x !== from); if (!r.by[e].length) delete r.by[e] }
+      if (!v.reactionText) continue
+      ;(r.by[v.reactionText] ??= []).push(from)
+      if (person && !r.people.some((p) => p.id === person.id)) r.people.push(person)
+    }
+    // Gone from the store altogether: nobody's any more.
+    for (const [at, was] of this.reactionsSent) if (was !== '{}' && !now.has(at)) { const [chat, id] = at.split(' '); now.set(at, { chat, id, by: {}, people: [] }) }
+    const changed = [...now].filter(([at, r]) => this.reactionsSent.get(at) !== JSON.stringify(r.by))
+    for (let i = 0; i < changed.length; i += 1000) {
+      const part = changed.slice(i, i + 1000)
+      if (!this.deliver({ network: 'whatsapp', messages: [], reactions: part.map(([, r]) => r) })) { this.retry = true; return }
+      for (const [at, r] of part) this.reactionsSent.set(at, JSON.stringify(r.by))
+    }
+  }
+
+  // A photo in a message: the one Firefox still has from showing it, else the small preview in the message itself.
+  async photo(m: { id: string; chatId: string }): Promise<BridgedPhoto | null> {
+    if (this.st.status !== 'linked' || !this.storeDir) return null
+    let v: any
+    try {
+      const idb = this.open(), jid = m.chatId.slice(3)
+      // WhatsApp Web's own spelling of the chat, either way round (see normJid).
+      const chats = [jid, jid.replace(/@s\.whatsapp\.net$/, '@c.us')].filter((x, i, a) => a.indexOf(x) === i)
+      v = chats.flatMap((c) => ['false', 'true'].flatMap((mine) => idb.startingWith('message', `${mine}_${c}_${m.id.slice(3)}`))).find((x: any) => {
+        const k = parseMsgKey(String(x?.id || ''))
+        return k && `wa:${k.stanza}` === m.id && `wa:${normJid(k.chat)}` === m.chatId
+      })
+    } catch (e) { this.log('whatsapp-web: reading a photo:', (e as Error).message); return null }
+    if (v?.type !== 'image' || v.isViewOnce) return null
+    const full = typeof v.filehash === 'string' && v.filehash ? new FirefoxWaMedia(this.storeDir).find(v.filehash) : null
+    if (full) return full
+    const thumb = thumbOf(this.key, v)
+    const mime = thumb && pictureMime(thumb)
+    return mime ? { data: thumb, mime, preview: true } : null
   }
 
   private syncChats(changed: Set<string> | null) {
@@ -496,7 +568,7 @@ export class WhatsAppWebBridge implements Bridge {
     rmSync(this.stateFile, { force: true })
     rmSync(this.keyFile, { force: true }); this.key = null // the key goes with the link
     this.state = {}; this.saveState({ enabled: false })
-    this.idb = null; this.chatsSent = false
+    this.idb = null; this.chatsSent = false; this.reactionsSent.clear()
     this.setStatus({ status: 'unlinked', account: null, connected: false, error: null, importing: null, reason: 'unlinked' })
   }
 }
