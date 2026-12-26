@@ -28,6 +28,8 @@ const SAM = '111@lid', ANA = '222@lid', GROUP = '333@g.us'
 const now = Math.floor(Date.now() / 1000) - 1000
 const jpg = (s: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(s)])
 const HASH = `${'a+/b'.repeat(10)}abc=`
+const STICKER = `${'s/k+'.repeat(10)}abc=`
+const webp = Buffer.from('RIFF\0\0\0\0WEBPanimated')
 const framed = (b: Buffer) => Buffer.concat([frame(0xff, Buffer.from('sNaPpY')), frame(0, Buffer.concat([Buffer.alloc(4), snappy(b.subarray(0, 6))])), frame(1, Buffer.concat([Buffer.alloc(4), b.subarray(6)]))])
 
 function store(dir: string) {
@@ -41,6 +43,9 @@ function store(dir: string) {
   wa.message({ id: `false_${SAM}_FULL`, t: now + 3, type: 'image', thumb: jpg('small'), caption: '🌞', filehash: HASH })
   wa.message({ id: `false_${SAM}_SMALL`, t: now + 4, type: 'image', thumb: jpg('only this'), filehash: 'gone' })
   wa.message({ id: `false_${SAM}_ONCE`, t: now + 5, type: 'image', thumb: jpg('secret'), filehash: HASH, isViewOnce: true })
+  wa.message({ id: `false_${SAM}_STICKER`, t: now + 5, type: 'sticker', filehash: STICKER })
+  wa.message({ id: `false_${SAM}_OLDSTICKER`, t: now + 5, type: 'sticker', filehash: 'gone' })
+  wa.picture(STICKER, framed(webp))
   wa.message({ id: `false_${GROUP}_PLAN_${SAM}`, t: now + 6, text: 'Leaving at nine' })
   wa.picture(HASH, framed(Buffer.from('{"note":"about the same file"}')))
   wa.picture(HASH, framed(jpg('the whole picture')))
@@ -101,7 +106,8 @@ describe('the bridge by itself', () => {
     const photo = (id: string, chatId = `wa:${SAM}`) => bridge.photo({ id: `wa:${id}`, chatId })
     expect(await photo('FULL')).toEqual({ data: jpg('the whole picture'), mime: 'image/jpeg' })
     expect(await photo('SMALL')).toEqual({ data: jpg('only this'), mime: 'image/jpeg', preview: true })
-    for (const p of [photo('ONCE'), photo('WORDS'), photo('NOPE'), photo('FULL', `wa:${ANA}`)]) expect(await p).toBeNull()
+    expect(await photo('STICKER')).toEqual({ data: webp, mime: 'image/webp' })
+    for (const p of [photo('OLDSTICKER'), photo('ONCE'), photo('WORDS'), photo('NOPE'), photo('FULL', `wa:${ANA}`)]) expect(await p).toBeNull()
     expect(bridge.current().photos).toBe(true)
   })
   test('a store read before emoji-only messages were understood hands them over once', async () => {
@@ -145,6 +151,8 @@ describe('in a node', () => {
     const f = await rpc('fetch_file', { msgId: 'wa:FULL' })
     expect(Buffer.from(f.data, 'base64').equals(jpg('the whole picture'))).toBe(true)
     expect((await rpc('fetch_file', { msgId: 'wa:SMALL' })).preview).toBe(true)
+    expect(await rpc('fetch_file', { msgId: 'wa:STICKER' })).toMatchObject({ mime: 'image/webp', name: expect.stringContaining('sticker') })
+    await expect(rpc('fetch_file', { msgId: 'wa:OLDSTICKER' })).rejects.toThrow('That sticker')
     expect((await message(`wa:${SAM}`, 'LAUGH')).text).toBe('😂😂')
   })
 })

@@ -374,11 +374,11 @@ export function mount(root, conn) {
     return `<div class="attach ${esc(a.type)}${a.thumb ? ' has-th' : ''}">${icon}<span class="at-b"><b>${esc(a.title)}</b><small>${esc(a.subtitle)}</small></span>${btn}</div>${cap}`
   }
   // A photo from another app: a tile of one size, so the chat doesn't jump when the picture arrives.
-  function photoHTML(m, caption) {
+  function photoHTML(m, { caption, sticker }) {
     const p = photos.get(m.id)
     if (p?.missing) return ''
     const cap = caption ? `<div class="at-cap">${esc(caption)}</div>` : ''
-    return `<div class="bubble att">${quote(m)}<button type="button" class="ph${p?.preview ? ' small' : ''}" data-photo="${esc(m.id)}" aria-label="${esc(caption ? `Photo: ${caption}` : 'Photo')}">${p ? `<img src="${esc(p.url)}" alt="">` : ''}</button>${cap}</div>`
+    return `<div class="bubble att">${quote(m)}<button type="button" class="ph${p?.preview ? ' small' : ''}${sticker ? ' stk' : ''}" data-photo="${esc(m.id)}" aria-label="${esc(caption ? `Photo: ${caption}` : sticker ? 'Sticker' : 'Photo')}">${p ? `<img src="${esc(p.url)}" alt="">` : ''}</button>${cap}</div>`
   }
   const photos = photoLoader({
     fetch: (msgId) => conn.call('fetch_file', { msgId }),
@@ -398,7 +398,7 @@ export function mount(root, conn) {
     const above = bubble.getBoundingClientRect().bottom < box.getBoundingClientRect().top
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90
     const fromEnd = box.scrollHeight - box.scrollTop
-    bubble.outerHTML = photoHTML(m, photoIn(m, S.bridges)?.caption) || textBubble(m)
+    bubble.outerHTML = photoHTML(m, photoIn(m, S.bridges) || {}) || textBubble(m)
     if (atBottom) box.scrollTop = box.scrollHeight
     else if (above) box.scrollTop = box.scrollHeight - fromEnd
   }
@@ -505,7 +505,7 @@ export function mount(root, conn) {
       const u = S.users[m.from]
       const cont = prev && prev.from === m.from && m.ts - prev.ts < 5 * 60000
       const photo = photoIn(m, S.bridges)
-      const body = (photo && photoHTML(m, photo.caption)) || (m.deleted ? `<div class="bubble"><i class="dim">This message was deleted</i></div>` : m.kind === 'attachment' ? `<div class="bubble att">${quote(m)}${attachmentHTML(m)}</div>` : textBubble(m))
+      const body = (photo && photoHTML(m, photo)) || (m.deleted ? `<div class="bubble"><i class="dim">This message was deleted</i></div>` : m.kind === 'attachment' ? `<div class="bubble att">${quote(m)}${attachmentHTML(m)}</div>` : textBubble(m))
       html += `<div class="row ${mine ? 'mine' : 'them'} ${cont ? 'cont' : ''} ${fresh ? 'enter' : ''}" data-mid="${esc(m.id)}">
         ${!mine && group ? `<span class="row-av">${cont ? '' : av(u, 26)}</span>` : ''}
         <div class="bw">${!mine && group && !cont ? `<span class="who" style="--c:${esc(u?.color || '#888')}">${esc(u?.name)}</span>` : ''}${body}${reactions(m)}${net(c) ? '' : hoverBar(m)}</div></div>`

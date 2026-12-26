@@ -324,14 +324,14 @@ export class WhatsAppWindowsBridge implements Bridge {
     }
   }
 
-  // The photo in a message: whole while WhatsApp still has it in its cache of
+  // The photo or sticker in a message: whole while WhatsApp still has it in its cache of
   // recent pictures, else the small preview inside the message.
   private media: WaMediaCache | null = null
   async photo(m: { id: string; chatId: string }): Promise<BridgedPhoto | null> {
     if (this.st.status !== 'linked') return null
     let v: any
     try { v = await this.record(m.chatId.slice(3), m.id.slice(3)) } catch (e) { this.log('whatsapp: reading a photo:', (e as Error).message); return null }
-    if (v?.type !== 'image' || v.isViewOnce) return null
+    if ((v?.type !== 'image' && v?.type !== 'sticker') || v.isViewOnce) return null
     this.media ??= new WaMediaCache(join(this.dataDir.replace(/[\\/][^\\/]*\.leveldb$/, ''), '..', 'Service Worker', 'CacheStorage'))
     const full = typeof v.filehash === 'string' ? this.media.find(v.filehash) : null
     if (full) return full

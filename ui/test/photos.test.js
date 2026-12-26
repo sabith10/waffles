@@ -8,6 +8,7 @@ test('a photo is a [Photo] message from an app whose pictures can be opened here
   const m = { id: '1', via: 'whatsapp', kind: 'text', text: '[Photo] the garden' }
   expect(photoIn(m, bridges)).toEqual({ caption: 'the garden' })
   expect(photoIn({ ...m, text: '[Photo]' }, bridges)).toEqual({ caption: '' })
+  expect(photoIn({ ...m, text: '[Sticker]' }, bridges)).toEqual({ caption: '', sticker: true })
   expect(photoIn({ ...m, text: 'see [Photo]' }, bridges)).toBe(null)
   expect(photoIn({ ...m, deleted: true }, bridges)).toBe(null)
   expect(photoIn({ ...m, via: 'slack' }, bridges)).toBe(null)

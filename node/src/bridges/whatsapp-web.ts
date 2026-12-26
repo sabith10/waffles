@@ -390,7 +390,7 @@ export class WhatsAppWebBridge implements Bridge {
     }
   }
 
-  // A photo in a message: the one Firefox still has from showing it, else the small preview in the message itself.
+  // A photo or sticker in a message: the one Firefox still has from showing it, else the small preview in the message itself.
   async photo(m: { id: string; chatId: string }): Promise<BridgedPhoto | null> {
     if (this.st.status !== 'linked' || !this.storeDir) return null
     let v: any
@@ -403,7 +403,7 @@ export class WhatsAppWebBridge implements Bridge {
         return k && `wa:${k.stanza}` === m.id && `wa:${normJid(k.chat)}` === m.chatId
       })
     } catch (e) { this.log('whatsapp-web: reading a photo:', (e as Error).message); return null }
-    if (v?.type !== 'image' || v.isViewOnce) return null
+    if ((v?.type !== 'image' && v?.type !== 'sticker') || v.isViewOnce) return null
     const full = typeof v.filehash === 'string' && v.filehash ? new FirefoxWaMedia(this.storeDir).find(v.filehash) : null
     if (full) return full
     const thumb = thumbOf(this.key, v)

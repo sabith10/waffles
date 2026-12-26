@@ -1031,16 +1031,17 @@ export async function startNode(opts: NodeOpts) {
   }
 
   // A message copied from another app with a picture in it, on a bridge that can open those.
-  const hasPhoto = (m: Json) => !m.deleted && /^\[Photo\]/.test(m.text || '') && !!bridges.get(m.via)?.photo
+  const hasPhoto = (m: Json) => !m.deleted && /^\[(Photo|Sticker)\]/.test(m.text || '') && !!bridges.get(m.via)?.photo
   // That picture, straight from the app's own files: no copy is saved here.
   async function bridgedPhoto(m: Json): Promise<Json> {
     const where = NETWORK_NAME(m.via)
     // A second copy of one message (a broadcast) has its chat added to the id (`take`, above).
     const id = String(m.id).replace(`~${m.chatId}`, '')
     const got = await bridges.get(m.via)!.photo!({ id, chatId: m.chatId, ts: m.ts })
-    if (!got) throw new RpcError('no_photo', `That photo isn't on this computer. Open it in ${where} once, then try again.`)
+    const what = /^\[Sticker\]/.test(m.text) ? 'sticker' : 'photo'
+    if (!got) throw new RpcError('no_photo', `That ${what} isn't on this computer. Open it in ${where} once, then try again.`)
     return {
-      name: `${where} photo ${new Date(m.ts).toISOString().slice(0, 10)}.${got.mime.split('/')[1].replace('jpeg', 'jpg')}`,
+      name: `${where} ${what} ${new Date(m.ts).toISOString().slice(0, 10)}.${got.mime.split('/')[1].replace('jpeg', 'jpg')}`,
       mime: got.mime, size: got.data.length, from: store.user(m.from)?.name || m.from,
       ...(got.preview ? { preview: true, note: `Only a small preview is on this computer; opening the photo in ${where} brings the full one.` } : {}),
       data: Buffer.from(got.data).toString('base64'),

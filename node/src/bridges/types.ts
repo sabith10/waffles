@@ -164,7 +164,7 @@ export interface Bridge {
   setChatFilter?(keep: (chatId: string) => boolean): void
   // Bring these chats' history in (just connected again).
   importChats?(ids: string[]): Promise<{ total: number }>
-  // The picture in a message whose text starts with "[Photo]", read from the
+  // The picture in a message whose text starts with "[Photo]" or "[Sticker]", read from the
   // app's own files when someone looks at it; Waffles keeps no copy. Null when
   // it isn't on this computer. `preview`: only the app's small, blurry copy is.
   photo?(m: { id: string; chatId: string; ts: number }): Promise<BridgedPhoto | null>

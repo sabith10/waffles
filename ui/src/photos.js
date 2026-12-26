@@ -1,12 +1,13 @@
 // Photos in chats copied from another app. The app keeps the picture; the node
 // reads it (fetch_file) when its message comes into view, and nothing is saved.
-const MARK = /^\[Photo\]\s*/
+const MARK = /^\[(Photo|Sticker)\]\s*/
 const KEEP = 80 // pictures held in memory, beyond the open chat's
 
-// Is this message a photo that can be shown here? { caption }, or null.
+// Is this message a photo (or a sticker) that can be shown here? { caption, sticker? }, or null.
 export function photoIn(m, bridges) {
   if (m.deleted || m.kind === 'attachment' || !MARK.test(m.text || '') || !bridges?.[m.via]?.photos) return null
-  return { caption: m.text.replace(MARK, '') }
+  const caption = m.text.replace(MARK, '')
+  return MARK.exec(m.text)[1] === 'Sticker' ? { caption, sticker: true } : { caption }
 }
 
 // Loads each photo once, a few at a time. `fetch(id)` gives { data (base64),
