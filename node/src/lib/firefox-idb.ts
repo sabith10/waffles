@@ -28,15 +28,17 @@ import { snappyDecompress } from './snappy'
 // ── SpiderMonkey structured clone ────────────────────────────────────────────
 // Each 8-byte little-endian word is (data = low 32 bits, tag = high 32 bits).
 // Words whose tag is at or below FLOAT_MAX are IEEE-754 doubles.
-const FLOAT_MAX = 0xffff0000
+// The tags are SCTAG_* in Firefox's js/src/vm/StructuredClone.cpp.
+const FLOAT_MAX = 0xfff00000
 const TAG = {
   STRING: 0xffff0004,
   INT32: 0xffff0003,
   OBJECT: 0xffff0008,
   ARRAY: 0xffff0007,
   END: 0xffff0013, // end of an object's or array's entries
-  BOOL: 0xffff0001,
-  NULL: 0xffff0002,
+  NULL: 0xffff0000,
+  UNDEFINED: 0xffff0001,
+  BOOL: 0xffff0002,
   ARRAY_BUFFER: 0xffff001f,
   TYPED_ARRAY: 0xffff0020,
   SCALAR_0D: 0xffff000d, // a one-word scalar WhatsApp uses (kept as its data)
@@ -67,6 +69,7 @@ export function decodeStructuredClone(buf: Buffer): unknown {
       case TAG.ARRAY: return readArray()
       case TAG.BOOL: return !!w.data
       case TAG.NULL: return null
+      case TAG.UNDEFINED: return undefined
       case TAG.SCALAR_0D: return w.data
       case TAG.ARRAY_BUFFER: {
         const n = Number(buf.readBigUInt64LE(p)); p += 8

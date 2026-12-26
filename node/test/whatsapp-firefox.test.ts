@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { BridgeBatch } from '../src/bridges'
 import { WhatsAppWebBridge } from '../src/bridges/whatsapp-web'
 import { snappyUnframe } from '../src/lib/firefox-cache'
+import { FirefoxWaIdb } from '../src/lib/firefox-idb'
 import { login } from '../src/login'
 import { startNode, type WafflesNode } from '../src/node'
 import { saveConfig } from '../src/paths'
@@ -32,7 +33,7 @@ const framed = (b: Buffer) => Buffer.concat([frame(0xff, Buffer.from('sNaPpY')),
 function store(dir: string) {
   const wa = fakeFirefox(dir)
   for (const [id, name] of [[SAM, 'Sam'], [ANA, 'Ana']]) wa.put('contact', id, { id, name })
-  wa.put('chat', SAM, { id: SAM, unreadCount: 0 })
+  wa.put('chat', SAM, { id: SAM, unreadCount: 0, archive: true, muted: false, none: null, unset: undefined, half: 0.5, minus: -1 })
   wa.put('group-metadata', GROUP, { id: GROUP, subject: 'Trip' })
   wa.message({ id: `false_${SAM}_WORDS`, t: now, text: 'nice 😂' })
   wa.message({ id: `false_${SAM}_LAUGH`, t: now + 1, text: '😂😂' })
@@ -75,6 +76,11 @@ describe('the bridge by itself', () => {
   })
   afterAll(async () => { await bridge.stop(); wa.close(); try { rmSync(home, { recursive: true, force: true }) } catch {} })
 
+  test('yes, no and nothing are read as such; an archived chat comes across as archived', () => {
+    const chat = [...FirefoxWaIdb.open(join(home, 'wa')).records('chat')][0].value
+    expect(chat).toStrictEqual({ id: SAM, unreadCount: 0, archive: true, muted: false, none: null, unset: undefined, half: 0.5, minus: -1 })
+    expect(got.flatMap((b) => b.chats || []).find((c) => c.id === `wa:${SAM}`)?.archived).toBe(true)
+  })
   test('messages that are only an emoji or signs keep them', () => {
     expect(['WORDS', 'LAUGH', 'HUH', 'FULL', 'PLAN'].map(text)).toEqual(['nice 😂', '😂😂', '??', '[Photo] 🌞', 'Leaving at nine'])
   })

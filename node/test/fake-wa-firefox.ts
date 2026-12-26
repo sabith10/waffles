@@ -8,8 +8,10 @@ import { join } from 'node:path'
 const word = (data: number, tag: number) => { const b = Buffer.alloc(8); b.writeUInt32LE(data >>> 0, 0); b.writeUInt32LE(tag >>> 0, 4); return b }
 const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc((8 - (b.length % 8)) % 8)])
 function clone(v: unknown): Buffer {
-  if (v === null || v === undefined) return word(0, 0xffff0002)
-  if (typeof v === 'boolean') return word(v ? 1 : 0, 0xffff0001)
+  // Tags as in Firefox's js/src/vm/StructuredClone.cpp, not as our reader has them.
+  if (v === null) return word(0, 0xffff0000)
+  if (v === undefined) return word(0, 0xffff0001)
+  if (typeof v === 'boolean') return word(v ? 1 : 0, 0xffff0002)
   if (typeof v === 'number') { if (Number.isInteger(v) && Math.abs(v) < 2 ** 31) return word(v, 0xffff0003); const b = Buffer.alloc(8); b.writeDoubleLE(v); return b }
   if (typeof v === 'string') return Buffer.concat([word(v.length, 0xffff0004), pad(Buffer.from(v, 'utf16le'))])
   if (Buffer.isBuffer(v)) { const n = Buffer.alloc(8); n.writeBigUInt64LE(BigInt(v.length)); return Buffer.concat([word(0, 0xffff001f), n, pad(v)]) }
