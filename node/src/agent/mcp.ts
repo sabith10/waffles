@@ -7,9 +7,20 @@
 import { McpServer } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import * as z from 'zod/v4'
+import { CONTACTS_DESCRIPTION, INBOX_DESCRIPTION, READ_DESCRIPTION, listShapes } from '../mcp-shapes'
 import { apiInfo, wafflesHome } from '../paths'
 
+const { INBOX_SHAPE, READ_SHAPE, CONTACTS_SHAPE } = listShapes(z)
 const TOOLS: Record<string, { description: string; shape: Record<string, z.ZodType> }> = {
+  // The Ask tab's (../ask).
+  inbox: { description: INBOX_DESCRIPTION, shape: INBOX_SHAPE },
+  read: { description: READ_DESCRIPTION, shape: READ_SHAPE },
+  contacts: { description: CONTACTS_DESCRIPTION, shape: CONTACTS_SHAPE },
+  suggest: {
+    description: 'Leave a draft message in a Waffles chat, for the user to send or not. Only when they asked for one. Chats from other apps (WhatsApp, Slack…) are read-only: write the text in your answer for those.',
+    shape: { chat: z.string().describe('Chat id from inbox'), text: z.string().min(1).max(280).describe("The message, in the user's voice"), label: z.string().max(200).optional().describe('One line saying what it is') },
+  },
+  // The always-on agent's.
   answer: {
     description: "Answer their agent's question, once, on the agent stream (no person sees it). Only what you were given for this person.",
     shape: { text: z.string().min(1).max(4000).describe('The answer, for their agent') },
@@ -75,7 +86,7 @@ export async function runAgentMcp() {
   }
   let names: string[] = []
   try { names = (await call('_tools')).tools } catch (e) { console.error('[waffles agent-mcp]', (e as Error).message) }
-  const server = new McpServer({ name: 'waffles-agent', version: '1' }, { instructions: 'Tools for one always-on Waffles turn. Each acts only on the chat and person this turn is about.' })
+  const server = new McpServer({ name: 'waffles-agent', version: '1' }, { instructions: 'Waffles tools for this one turn.' })
   for (const name of names) {
     const t = TOOLS[name]
     if (!t) continue

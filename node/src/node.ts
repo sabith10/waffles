@@ -37,6 +37,8 @@ import { serverApi, type ServerDevice } from './server-api'
 import { openStore, type Device, type Json, type Place } from './store'
 import { policyGate } from './policy-gate'
 import { apiInfo } from './paths'
+import { createAsk, type Ask } from './ask'
+import type { AskEngine, EngineStatus } from './ask/engines'
 import { AI_APPS, aiAppsStatus, connectAiApp, type AiApp } from './ai-apps'
 import { defaultHome } from './identity'
 import { createRuntime, AgentError, type Runtime } from './agent/runtime'
@@ -117,6 +119,8 @@ export type NodeOpts = {
     // the CLIs themselves, unless a harness is passed in (tests, embedders).
     detect?: () => Promise<Detection>
   }
+  // The Ask tab (ask/): tests pass their own AI.
+  ask?: { engine?: AskEngine; detect?: () => Promise<EngineStatus[]> }
 }
 
 // DM ids are stable on both ends: dm:<sorted user ids joined by ','>.
@@ -1915,11 +1919,32 @@ export async function startNode(opts: NodeOpts) {
     async agent_tool(p) {
       needMe()
       try {
+        // An answer in the Ask tab holds a token of the same kind, for its own tools.
+        if (ask.owns(p.turn)) return await ask.tool(p.turn, p.tool, (p.args && typeof p.args === 'object' ? p.args : {}) as Json)
         return await runtime.tool(p.turn, p.tool, (p.args && typeof p.args === 'object' ? p.args : {}) as Json)
       } catch (e) {
         if (e instanceof AgentError) throw new RpcError(e.code, e.message)
         throw e
       }
+    },
+
+    // The Ask tab (ask/): the person's only, as it spends their AI plan.
+    async ask(p) {
+      needMe()
+      try {
+        switch (String(p.op || 'status')) {
+          case 'status': return await ask.status(p.again === true)
+          case 'messages': return ask.messages()
+          case 'send': return await ask.send(p)
+          case 'stop': return ask.stop()
+          case 'clear': return ask.clear()
+          case 'sign_in': return await ask.signIn(p.engine)
+        }
+      } catch (e) {
+        if (e instanceof AgentError) throw new RpcError(e.code, e.message)
+        throw e
+      }
+      throw new RpcError('bad_request', 'op: status, messages, send, stop, clear or sign_in')
     },
 
     // What the agent thinks the owner should see, when they look.
@@ -2184,6 +2209,20 @@ export async function startNode(opts: NodeOpts) {
     debounceScale: opts.agentRuntime?.debounceScale,
   })
 
+  const ask: Ask = createAsk({
+    home,
+    apiBase: opts.agentRuntime?.apiBase ?? (() => `http://127.0.0.1:${apiInfo(home)?.port ?? 7790}`),
+    name: () => cfg.user?.name || 'the user',
+    call: async (method, p) => {
+      const r = await call(method, p, { person: false })
+      if (method !== 'propose') return r
+      const c = resolveChat(p.chat)
+      return { ...(r as Json), chat: c.id, title: c.title }
+    },
+    emit: (ev) => { emit(ev, false) },
+    ...opts.ask,
+  })
+
   ensureMe()
   startBridges()
   // Chats made when the default was "hidden": switch them on once, telling
@@ -2217,6 +2256,7 @@ export async function startNode(opts: NodeOpts) {
     async stop() {
       stopped = true
       runtime.stop()
+      ask.clear()
       pending?.cancel()
       conn.stop()
       await Promise.all([...bridges.values()].map((b) => b.stop?.().catch(() => {})))

@@ -13,6 +13,7 @@ import { photoIn, photoLoader } from './photos.js'
 import { chatsPicker } from './chats-picker.js'
 import { connectDesktop, settingsHTML, updateBarHTML } from './desktop.js'
 import { mountWrapped } from './wrapped.js'
+import { ASK_SKELETON, ASK_TABS, mountAsk } from './ask.js'
 
 const params = new URLSearchParams(location.search)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -1258,13 +1259,13 @@ export function mount(root, conn) {
     if (ui.menu && !t.closest('.menu') && !d.menu) { ui.menu = false; renderMenu() }
     if (d.chats) ui.menu = false
     if (gp.click(d)) return
-    if (d.chat) return open(d.chat)
+    if (d.chat) { ask.setOpen(false); return open(d.chat) }
     if ('prov' in d) { setProvider(d.prov); const row = t.parentElement; if (row && (t.offsetLeft < row.scrollLeft || t.offsetLeft + t.offsetWidth > row.scrollLeft + row.clientWidth - 22)) row.scrollTo({ left: t.offsetLeft - 16, behavior: 'smooth' }); return }
     if (d.cue) { ui.cueOpen.has(d.cue) ? ui.cueOpen.delete(d.cue) : ui.cueOpen.add(d.cue); return renderMsgs() }
     if (d.moreChats) { ui.listCap = (ui.listCap || LIST_PAGE) + 100; return renderList() }
     if (d.archived) { ui.showArchived = !ui.showArchived; return renderList() }
     if (d.older) { ui.keepPlace = true; t.textContent = 'Loading…'; return loadChat(conn.store, conn.call, ui.cur, { older: true }).then((ok) => { if (!ok) { ui.keepPlace = false; renderMsgs() } }) }
-    if (d.dm) return startDM(d.dm)
+    if (d.dm) { ask.setOpen(false); return startDM(d.dm) }
     if (d.inviteTier) return makeInvite(d.inviteTier)
     if (d.invite) return makeInvite()
     if (d.copy) {
@@ -1348,6 +1349,7 @@ export function mount(root, conn) {
   })
 
   const wrapped = mountWrapped(root, conn)
+  const ask = mountAsk(root, conn, { openChat: (id) => open(id), onOpen: () => { ui.observe = null; ui.menu = false; renderSheet({ msgs: false }); renderMenu() } })
   const desktop = connectDesktop(window, renderDesktop)
 
   return { ui, renderAll, open, setVariant }
@@ -1408,6 +1410,7 @@ export const SKELETON = `
     <button class="ib" data-menu="1" title="New chat" aria-label="New chat">${I.plus}</button>
     <button class="ib" data-menu="settings" title="Settings" aria-label="Settings" hidden>${I.gear}</button>
   </header>
+  ${ASK_TABS}
   <div class="upd" role="status" hidden></div>
   <div class="year" hidden></div>
   <input class="l-search" placeholder="Search chats and people" autocomplete="off" aria-label="Search chats and people">
@@ -1429,6 +1432,7 @@ export const SKELETON = `
     </form>
   </div>
 </section>
+${ASK_SKELETON}
 <div class="compact"></div>
 <div class="scrim"></div>
 <aside class="sheet" aria-hidden="true"></aside>
