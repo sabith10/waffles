@@ -55,19 +55,21 @@ export function findBin(id: EngineId, env: Record<string, string | undefined> = 
   return nativeBin(which('opencode', [join(e.HOME, '.opencode', 'bin')]), 'opencode')
 }
 
-// Claude Code inside WSL, for a Windows computer that has it only there: how to start it.
-// wsl.exe hands arguments, stdin and the working folder across as they are; none of our environment goes with them.
-export async function findWslClaude(env: Record<string, string>, run: Runner = spawnRunner): Promise<string[] | null> {
-  const r = await run(['wsl.exe', '-e', 'bash', '-lc', 'command -v claude'], { env, timeoutMs: 25_000 })
+// Claude Code or opencode inside WSL, for a Windows computer that has it only there: how to start it.
+// wsl.exe hands arguments, stdin and the working folder across as they are; of our environment, only what WSLENV names.
+export async function findInWsl(name: 'claude' | 'opencode', env: Record<string, string>, run: Runner = spawnRunner): Promise<string[] | null> {
+  // opencode's installer adds itself to .bashrc or .zshrc, which a login shell doesn't read: look where it puts itself too.
+  const r = await run(['wsl.exe', '-e', 'bash', '-lc', `command -v ${name} || ls ~/.${name === 'opencode' ? 'opencode' : 'local'}/bin/${name}`], { env, timeoutMs: 25_000 })
   const path = r.code === 0 ? r.out.trim().split('\n').pop()!.trim() : ''
   // Not a Windows copy that WSL sees through /mnt.
   return /^\/(?!mnt\/)\S+$/.test(path) ? ['wsl.exe', '-e', path] : null
 }
-// The command that starts Claude Code: this computer's own, else WSL's.
-export async function claudeCommand(src: Record<string, string | undefined> = process.env, run: Runner = spawnRunner): Promise<string[] | null> {
-  const bin = findBin('claude', src)
+// What starts a CLI: this computer's own, else WSL's (not Codex, which is untried there).
+export async function commandOf(id: EngineId, src: Record<string, string | undefined> = process.env, run: Runner = spawnRunner): Promise<string[] | null> {
+  const bin = findBin(id, src)
   if (bin) return [bin]
-  return WIN && src.WAFFLES_CLAUDE === undefined ? findWslClaude(turnEnv(src), run) : null
+  if (!WIN || id === 'chatgpt' || src[id === 'claude' ? 'WAFFLES_CLAUDE' : 'WAFFLES_OPENCODE'] !== undefined) return null
+  return findInWsl(id, turnEnv(src), run)
 }
 const inWsl = (cmd: string[]) => cmd[0] === 'wsl.exe'
 async function wslPath(p: string, env: Record<string, string>): Promise<string> {
@@ -91,7 +93,7 @@ export async function detectEngines(o: { env?: Record<string, string | undefined
   const run = o.run || spawnRunner
   const missing = (id: EngineId): EngineStatus => ({ id, name: NAME[id], state: 'missing', says: `${id === 'claude' ? 'Claude Code' : id === 'chatgpt' ? 'Codex' : 'The opencode command'} isn’t installed on this computer.`, models: [], install: INSTALL[id] })
   const claude = async (): Promise<EngineStatus> => {
-    const cmd = await claudeCommand(src, run)
+    const cmd = await commandOf('claude', src, run)
     if (!cmd) return missing('claude')
     const s = await detectClaude(cmd[0], env, (argv, x) => run([...cmd, ...argv.slice(1)], x))
     return {
@@ -109,10 +111,14 @@ export async function detectEngines(o: { env?: Record<string, string | undefined
     return { id: 'chatgpt', name: NAME.chatgpt, state: cant ? 'problem' : s.signedIn ? 'ready' : 'signin', says: cant ? 'This Codex is too old to run safely here. Update it, then check again.' : s.signedIn ? s.says : 'Sign in with your ChatGPT account.', models: [DEFAULT_MODEL] }
   }
   const opencode = async (): Promise<EngineStatus> => {
-    const bin = findBin('opencode', src)
-    if (!bin) return missing('opencode')
-    const r = await run([bin, 'models'], { env: opencodeEnv(env, o.home), timeoutMs: 25_000 })
+    const cmd = await commandOf('opencode', src, run)
+    if (!cmd) return missing('opencode')
+    const v2 = await isOpencode2(cmd, env, run).catch(() => null)
+    const silent: EngineStatus = { id: 'opencode', name: NAME.opencode, state: 'problem', says: 'opencode didn’t answer. Try it in a terminal, then check again.', models: [] }
+    if (v2 === null) return silent
+    const r = await run([...cmd, 'models', ...(v2 ? ['--standalone'] : [])], { env: opencodeEnv(env, o.home, opencodeConfig(v2), inWsl(cmd)), timeoutMs: 25_000 })
     const models = r.out.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[\w.-]+\/\S+$/.test(l)).map((id) => ({ id, name: id }))
+    if (!models.length && r.code !== 0) return silent
     if (!models.length) return { id: 'opencode', name: NAME.opencode, state: 'signin', says: 'Add an AI provider to opencode.', models: [] }
     return { id: 'opencode', name: NAME.opencode, state: 'ready', says: 'Messages it reads go to the provider of the model you pick. Free models may keep or train on them.', models }
   }
@@ -121,12 +127,75 @@ export async function detectEngines(o: { env?: Record<string, string | undefined
 
 // ── running one ──
 
+// opencode 2 has other settings than 1, and a server in the background that would answer with the person's own.
+export async function isOpencode2(cmd: string[], env: Record<string, string>, run: Runner = spawnRunner): Promise<boolean> {
+  const r = await run([...cmd, '--version'], { env: { ...env, OPENCODE_DISABLE_AUTOUPDATE: '1' }, timeoutMs: 25_000 })
+  const major = Number(r.out.match(/(\d+)\.\d+\.\d+/)?.[1])
+  if (!major) throw new Error('opencode didn’t say which version it is.')
+  return major >= 2
+}
+// Nothing allowed but Waffles' tools.
+export function opencodeConfig(v2: boolean, t?: { system: string; command: string[]; environment: Record<string, string> }): Record<string, unknown> {
+  const ours = `${MCP_SERVER}_*`
+  if (!v2) return {
+    share: 'disabled', autoupdate: false, permission: { '*': 'deny', ...(t ? { [ours]: 'allow' } : {}) },
+    ...(t ? { agent: { ask: { mode: 'primary', prompt: t.system } }, mcp: { [MCP_SERVER]: { type: 'local', command: t.command, environment: t.environment, enabled: true } } } : {}),
+  }
+  const rule = (action: string, effect: string) => ({ action, resource: '*', effect })
+  return {
+    share: 'disabled', snapshots: false, permissions: [rule('*', 'deny'), ...(t ? [rule(ours, 'allow')] : [])], // the last that fits counts
+    // codemode off: the tools themselves, not a tool that runs code.
+    ...(t ? { default_agent: 'ask', agents: { ask: { mode: 'primary', system: t.system } }, mcp: { servers: { [MCP_SERVER]: { type: 'local', command: t.command, environment: t.environment, codemode: false } } } } : {}),
+  }
+}
 // opencode's settings for Ask: ours only. Its sign-ins are kept elsewhere (its data folder), so they still work.
-export function opencodeEnv(env: Record<string, string>, wafflesHome: string, more: Record<string, unknown> = {}): Record<string, string> {
+export function opencodeEnv(env: Record<string, string>, wafflesHome: string, config: Record<string, unknown>, wsl = false): Record<string, string> {
   const dir = join(wafflesHome, 'ask', 'opencode')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const kept = Object.fromEntries(Object.entries(env).filter(([k]) => !/^OPENCODE_(CONFIG|PERMISSION)/.test(k)))
-  return { ...kept, XDG_CONFIG_HOME: dir, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_CONFIG_CONTENT: JSON.stringify({ share: 'disabled', autoupdate: false, permission: { '*': 'deny' }, ...more }) }
+  const kept = Object.fromEntries(Object.entries(env).filter(([k]) => !/^OPENCODE_(CONFIG|PERMISSION|PASSWORD|SERVER)/.test(k)))
+  const set: Record<string, string> = { XDG_CONFIG_HOME: dir, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_PASSWORD: crypto.randomUUID(), OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
+  // /p: a Windows path, written WSL's way on the other side.
+  return { ...kept, ...set, ...(wsl ? { WSLENV: Object.keys(set).map((k) => (k === 'XDG_CONFIG_HOME' ? `${k}/p` : k)).join(':') } : {}) }
+}
+
+// A private opencode 2 server for one answer. `run` alone asks the AI before our tools are connected, so
+// it could answer without looking; here we wait for them.
+async function opencodeServer(cmd: string[], work: string, env: Record<string, string>, signal: AbortSignal) {
+  const p = Bun.spawn([...cmd, 'serve', '--hostname', '127.0.0.1', '--port', '0', '--print-logs', '--log-level', 'error'], { cwd: work, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', windowsHide: true })
+  const stop = () => { try { p.kill() } catch {} }
+  signal.addEventListener('abort', stop)
+  if (signal.aborted) stop()
+  const end = Date.now() + 40_000
+  const late = setTimeout(stop, 40_000)
+  try {
+    let url = ''
+    let said = ''
+    const d = new TextDecoder()
+    const out = p.stdout.getReader()
+    while (!url) {
+      const c = await out.read()
+      if (c.done) throw new Error('opencode didn’t start.')
+      said += d.decode(c.value, { stream: true })
+      url = said.match(/http:\/\/127\.0\.0\.1:\d+(?=\s)/)?.[0] || ''
+    }
+    void (async () => { while (!(await out.read()).done); })().catch(() => {})
+    const api = (...a: string[]) => spawnRunner([...cmd, 'api', '--server', url, ...a], { env, timeoutMs: 15_000 })
+    for (;;) {
+      if (signal.aborted) break
+      let mine: any
+      try { mine = JSON.parse((await api('mcp.list')).out).data.find((m: any) => m.name === MCP_SERVER)?.status } catch {}
+      if (mine?.status === 'connected') break
+      if (Date.now() > end || (mine && mine.status !== 'pending')) throw new Error('opencode couldn’t reach Waffles’ tools.')
+      await Bun.sleep(250)
+    }
+    return { url, api, stderr: p.stderr, stop }
+  } catch (e) {
+    stop()
+    throw e
+  } finally {
+    clearTimeout(late)
+    signal.removeEventListener('abort', stop) // from here on, whoever asked stops it: a stopped answer's session is deleted first
+  }
 }
 
 export function claudeAskArgs(bin: string, t: AskRun, mcpConfig: string): string[] {
@@ -187,8 +256,7 @@ export function readLine(id: EngineId, line: string): AskEvent[] {
 
 // Signing in happens in the CLI itself: a console window on Windows, else the person runs the line.
 export async function openSignIn(id: EngineId) {
-  const one = findBin(id)
-  const start = id === 'claude' ? await claudeCommand() : one ? [one] : null
+  const start = await commandOf(id)
   if (!start) throw new Error(`${NAME[id]} isn’t installed on this computer.`)
   const [bin, ...first] = start
   if (!WIN) throw new Error(`In Terminal, run: ${id === 'chatgpt' ? 'codex' : id} ${SIGN_IN[id].join(' ')}`)
@@ -207,8 +275,8 @@ export function opencodeGaveUp(log: string): string | null {
 export type AskEngine = (id: EngineId, t: AskRun, on: (e: AskEvent) => void) => Promise<void>
 
 export const runEngine: AskEngine = async (id, t, on) => {
-  const start = id === 'claude' ? await claudeCommand() : [findBin(id)].filter((b) => b !== null)
-  if (!start?.length) throw new Error(`${NAME[id]} isn’t installed on this computer.`)
+  const start = await commandOf(id)
+  if (!start) throw new Error(`${NAME[id]} isn’t installed on this computer.`)
   if (t.signal.aborted) return
   const [bin, ...first] = start
   const dir = join(t.home, 'ask')
@@ -219,11 +287,15 @@ export const runEngine: AskEngine = async (id, t, on) => {
   const cfg = join(dir, `turn-${t.token.slice(0, 10)}.json`)
   let env = turnEnv()
   let argv: string[]
+  let v2 = false
+  let session = ''
+  let server: Awaited<ReturnType<typeof opencodeServer>> | null = null
+  const wsl = inWsl(start)
+  // From WSL, the CLI starts Waffles' Windows program; WSLENV names what of its environment goes back across.
+  const back = wsl ? { ...turn, WSLENV: Object.keys(turn).join(':') } : turn
   if (id === 'claude') {
-    // From WSL, Claude starts Waffles' Windows program; WSLENV names what of its environment goes back across.
-    const wsl = inWsl(start)
     const [command, cfgPath] = wsl ? await Promise.all([wslPath(cmd, env), wslPath(cfg, env)]) : [cmd, cfg]
-    writeFileSync(cfg, JSON.stringify({ mcpServers: { [MCP_SERVER]: { command, args, env: wsl ? { ...turn, WSLENV: Object.keys(turn).join(':') } : turn } } }), { mode: 0o600 })
+    writeFileSync(cfg, JSON.stringify({ mcpServers: { [MCP_SERVER]: { command, args, env: back } } }), { mode: 0o600 })
     argv = [bin, ...first, ...claudeAskArgs(bin, t, cfgPath).slice(1)]
   } else if (id === 'chatgpt') {
     const { features = [] } = await detectCodex(bin, env)
@@ -231,35 +303,37 @@ export const runEngine: AskEngine = async (id, t, on) => {
     argv = codexAskArgs(bin, t, { work, features, mcp: [cmd, ...args] })
     env = { ...env, ...turn }
   } else {
-    env = opencodeEnv(env, t.home, {
-      permission: { '*': 'deny', [`${MCP_SERVER}_*`]: 'allow' },
-      agent: { ask: { mode: 'primary', prompt: t.system } },
-      mcp: { [MCP_SERVER]: { type: 'local', command: [cmd, ...args], environment: turn, enabled: true } },
-    })
-    argv = [bin, 'run', '--format', 'json', '--pure', '--print-logs', '--log-level', 'ERROR', '--agent', 'ask', '--title', 'Waffles', ...(t.model ? ['-m', t.model] : [])]
+    v2 = await isOpencode2(start, env)
+    env = opencodeEnv(env, t.home, opencodeConfig(v2, { system: t.system, command: [wsl ? await wslPath(cmd, env) : cmd, ...args], environment: back }), wsl)
+    if (v2) {
+      server = await opencodeServer(start, work, env, t.signal)
+      session = `ses_${crypto.randomUUID().replaceAll('-', '')}` // ours to name, so it can always be deleted
+    }
+    argv = [...start, 'run', '--format', 'json', ...(server ? ['--server', server.url, '--session', session] : ['--pure']), '--print-logs', '--log-level', v2 ? 'error' : 'ERROR', '--agent', 'ask', '--title', 'Waffles', ...(t.model ? ['-m', t.model] : [])]
   }
-  let session = ''
   try {
     const p = Bun.spawn(argv, { cwd: work, env, stdin: new Blob([t.prompt]), stdout: 'pipe', stderr: 'pipe', windowsHide: true })
     const kill = () => { try { p.kill() } catch {} }
     t.signal.addEventListener('abort', kill)
     if (t.signal.aborted) kill()
     let failed = ''
-    const stderr = (async () => {
+    const watch = async (from: ReadableStream<Uint8Array>) => {
       let all = ''
       const d = new TextDecoder()
-      for await (const c of p.stderr) {
+      for await (const c of from) {
         all = (all + d.decode(c, { stream: true })).slice(-20_000)
         const why = id === 'opencode' && !failed ? opencodeGaveUp(all) : null
         if (why) { failed = why; kill() }
       }
       return all
-    })()
+    }
+    const stderr = watch(p.stderr)
+    if (server) void watch(server.stderr).catch(() => {}) // version 2 logs there
     let said = false
     const take = (line: string) => {
       for (const e of readLine(id, line)) {
         if ('session' in e) { session = e.session; continue }
-        if ('error' in e) { failed ||= e.error; continue }
+        if ('error' in e) { failed ||= e.error.replace(/\s*\(?https?:\S+/g, '').trim(); continue }
         if ('text' in e || 'delta' in e) said = true
         on(e)
       }
@@ -279,6 +353,7 @@ export const runEngine: AskEngine = async (id, t, on) => {
   } finally {
     rmSync(cfg, { force: true })
     // opencode has no switch to not keep a session, so ours is deleted.
-    if (id === 'opencode' && session) await spawnRunner([bin, 'session', 'delete', session], { env, timeoutMs: 15_000 })
+    if (session) await (server ? server.api('session.remove', '--param', `sessionID=${session}`) : spawnRunner([...start, 'session', 'delete', session], { env, timeoutMs: 15_000 }))
+    server?.stop()
   }
 }

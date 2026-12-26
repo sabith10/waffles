@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startApi } from '../src/api'
 import { promptOf } from '../src/ask'
-import { claudeAskArgs, codexAskArgs, detectEngines, findWslClaude, nativeBin, opencodeEnv, opencodeGaveUp, readLine, type AskEngine, type EngineStatus } from '../src/ask/engines'
+import { claudeAskArgs, codexAskArgs, detectEngines, findInWsl, isOpencode2, nativeBin, opencodeConfig, opencodeEnv, opencodeGaveUp, readLine, type AskEngine, type EngineStatus } from '../src/ask/engines'
 import { login } from '../src/login'
 import { startNode, type WafflesNode } from '../src/node'
 import { localToken, saveConfig } from '../src/paths'
@@ -126,9 +126,9 @@ describe('the CLIs', () => {
     const x = codexAskArgs('codex', t, { work: '/w', features: ['shell_tool', 'view_image'], mcp: ['waffles', 'agent-mcp'] })
     expect(x.join(' ')).toContain('--disable shell_tool --disable view_image')
     for (const a of [c, x]) { expect(a.join(' ')).not.toContain('SECRET'); expect(a).not.toContain('tok') }
-    const o = JSON.parse(opencodeEnv({ OPENCODE_CONFIG_CONTENT: 'theirs', OPENCODE_PERMISSION: '{"*":"allow"}' }, home).OPENCODE_CONFIG_CONTENT)
+    const o = JSON.parse(opencodeEnv({ OPENCODE_CONFIG_CONTENT: 'theirs', OPENCODE_PERMISSION: '{"*":"allow"}' }, home, opencodeConfig(false)).OPENCODE_CONFIG_CONTENT)
     expect(o.permission).toEqual({ '*': 'deny' })
-    expect(opencodeEnv({ OPENCODE_PERMISSION: 'x' }, home).OPENCODE_PERMISSION).toBeUndefined()
+    expect(opencodeEnv({ OPENCODE_PERMISSION: 'x' }, home, {}).OPENCODE_PERMISSION).toBeUndefined()
   })
   test('output', () => {
     const j = JSON.stringify
@@ -152,12 +152,28 @@ describe('the CLIs', () => {
     expect(nativeBin(join(npm, 'opencode.cmd'), 'opencode')).toBe(join(dir, 'opencode.exe'))
     expect(nativeBin(join(npm, 'codex.cmd'), 'codex')).toBeNull()
   })
-  test('Claude Code in WSL: its own, not a Windows one seen from there', async () => {
-    const says = (code: number, out: string) => findWslClaude({}, async () => ({ code, out, err: '' }))
+  test('a CLI in WSL: its own, not a Windows one seen from there', async () => {
+    const says = (code: number, out: string) => findInWsl('claude', {}, async () => ({ code, out, err: '' }))
     expect(await says(0, 'motd\n/home/a/.local/bin/claude\n')).toEqual(['wsl.exe', '-e', '/home/a/.local/bin/claude'])
     expect(await says(0, '/mnt/c/Users/a/.local/bin/claude.exe\n')).toBeNull()
     expect(await says(1, '')).toBeNull()
     expect(await says(0, 'Windows Subsystem for Linux has no installed distributions.')).toBeNull()
+  })
+  test('opencode 2: its own settings, everything refused but Waffles\u2019 tools, and into WSL by name', async () => {
+    const says = (out: string) => isOpencode2(['opencode'], {}, async () => ({ code: 0, out, err: '' }))
+    expect(await says('opencode v2.0.31\n')).toBe(true)
+    expect(await says('1.19.6\n')).toBe(false)
+    expect(says('')).rejects.toThrow()
+    const t = { system: 'be brief', command: ['waffles.exe', 'x'], environment: { WAFFLES_TURN: 't' } }
+    const c = opencodeConfig(true, t) as any
+    expect(c.permissions).toEqual([{ action: '*', resource: '*', effect: 'deny' }, { action: 'waffles_*', resource: '*', effect: 'allow' }])
+    expect(c.agents.ask.system).toBe('be brief')
+    expect(c.mcp.servers.waffles).toMatchObject({ command: t.command, codemode: false })
+    expect((opencodeConfig(true) as any).permissions).toEqual([{ action: '*', resource: '*', effect: 'deny' }])
+    const env = opencodeEnv({}, home, c, true)
+    expect(env.WSLENV.split(':')).toContain('XDG_CONFIG_HOME/p')
+    for (const k of ['OPENCODE_CONFIG_CONTENT', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_PASSWORD']) expect(env.WSLENV.split(':')).toContain(k)
+    expect(opencodeEnv({}, home, c).WSLENV).toBeUndefined()
   })
   test('a long conversation keeps its newest part', () => {
     const p = promptOf([{ id: '1', role: 'user', text: 'old'.repeat(9000), at: 0 }, { id: '2', role: 'ai', text: 'recent', at: 1 }], 'q')
